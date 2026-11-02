@@ -135,6 +135,7 @@ struct XilinxImpl : HimbaechelAPI
     void init_database(Arch *arch) override;
 
     void init(Context *ctx) override;
+    void assign_cell_tags(); // the legality tags of every cell (tests call it directly)
 
     // Chipdb bel types that repeat their primitive name (RAMB18E1_RAMB18E1,
     // from prjxray's "<site type>_<bel name>" naming) bucket as the primitive,
@@ -183,6 +184,10 @@ struct XilinxImpl : HimbaechelAPI
     // Cached: is_pip_unavail is on the router's hot path.
     mutable bool design_has_bufr = false;
     mutable bool design_has_bufr_valid = false;
+    // The chipdb has LUT route-through pips into the flip-flop mux (bit 0 of
+    // pip_config), so a main FF can be fed through an idle LUT; older
+    // databases only route through to the slice output pin.
+    bool ff_routethru_pips = false;
     bool checkPipAvail(PipId pip) const override { return !is_pip_unavail(pip); }
     bool checkPipAvailForNet(PipId pip, const NetInfo *net) const override { return !is_pip_unavail(pip); }
 
@@ -340,7 +345,6 @@ struct XilinxImpl : HimbaechelAPI
     // Bel types (bel_type -> primitive name) whose chipdb name repeats the
     // primitive; lookups happen per cell on the placer's hot path.
     dict<IdString, IdString> primitive_bucket_for_bel_type;
-    void assign_cell_tags();
     void index_control_sets();
 };
 
