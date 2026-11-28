@@ -236,16 +236,24 @@ bool XilinxImpl::xc7_logic_tile_valid(IdString tile_type, const LogicTileStatus 
                     // If more than 5 total inputs are used, need to check number of shared input
                     bool must_share_inputs = !srl_pair && (lut6->lut.input_count + lut5->lut.input_count) > 5;
                     if (must_share_inputs) {
-                        int shared = 0, need_shared = (lut6->lut.input_count + lut5->lut.input_count - 5);
-                        for (int j = 0; j < lut6->lut.input_count; j++) {
-                            for (int k = 0; k < lut5->lut.input_count; k++) {
-                                if (lut6->lut.input_sigs[j] == lut5->lut.input_sigs[k])
-                                    shared++;
-                                if (shared >= need_shared)
-                                    break;
-                            }
-                        }
-                        if (shared < need_shared) {
+                        // The two LUTs share A1..A5, so what counts is the number of distinct nets on both.
+                        // Counting matching pairs over-counted a net on two pins of each LUT (a constant
+                        // input the mapper left on two pins, say): four "shared" VCC pairs let six distinct
+                        // nets through, and fixup_placement() then found no sixth pin (assertion in
+                        // connectPort; the stock build fails the same way on this netlist).
+                        NetInfo *distinct[12];
+                        int n_distinct = 0;
+                        auto add_net = [&](NetInfo *n) {
+                            for (int q = 0; q < n_distinct; q++)
+                                if (distinct[q] == n)
+                                    return;
+                            distinct[n_distinct++] = n;
+                        };
+                        for (int j = 0; j < lut6->lut.input_count; j++)
+                            add_net(lut6->lut.input_sigs[j]);
+                        for (int k = 0; k < lut5->lut.input_count; k++)
+                            add_net(lut5->lut.input_sigs[k]);
+                        if (n_distinct > 5) {
                             DBG();
                             return (last_invalid_line = __LINE__, last_invalid_reason = "6LUT+5LUT need more than 5 distinct inputs", false);
                         }
