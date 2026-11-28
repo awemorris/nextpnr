@@ -655,6 +655,75 @@ void XilinxPacker::pair_luts()
              int(luts.size()));
 }
 
+// -o lut-const-fold=1: a LUT input tied to a constant is folded into the INIT and the pin freed. The mapper
+// leaves such inputs (3.4k on the Sonata netlists); each costs a route from the constant network into an
+// input pin, a pin a 5LUT beside it could otherwise share, and an input of the slice. LUT1s keep theirs.
+void XilinxPacker::fold_lut_constants()
+{
+    auto on = [&](const char *n) {
+        return ctx->args.options.count(n) && ctx->args.options.at(n).as<std::string>() != "0" &&
+               ctx->args.options.at(n).as<std::string>() != "off";
+    };
+    if (!on("lut-const-fold"))
+        return;
+    const IdString gnd = ctx->id("$PACKER_GND_NET"), vcc = ctx->id("$PACKER_VCC_NET");
+    const IdString lut_type[7] = {IdString(), id_LUT1, id_LUT2, id_LUT3, id_LUT4, id_LUT5, id_LUT6};
+    int folded_pins = 0, folded_luts = 0;
+    for (auto &cell : ctx->cells) {
+        CellInfo *ci = cell.second.get();
+        int n = 0;
+        for (int k = 1; k <= 6; k++)
+            if (ci->type == lut_type[k])
+                n = k;
+        if (n < 2)
+            continue;
+        Property init = get_or_default(ci->params, id_INIT, Property(0, 1 << n));
+        std::vector<int> bits(1 << n, 0);
+        for (int b = 0; b < (1 << n); b++)
+            bits[b] = (b < int(init.str.size()) && init.str[b] == Property::S1) ? 1 : 0;
+        std::vector<NetInfo *> ins(n);
+        for (int k = 0; k < n; k++)
+            ins[k] = ci->getPort(ctx->idf("I%d", k));
+        bool any = false;
+        for (int k = 0; k < n; k++)
+            any |= ins[k] != nullptr && (ins[k]->name == gnd || ins[k]->name == vcc);
+        if (!any)
+            continue;
+        // fold from the highest index down, keeping at least one input
+        int m = n;
+        for (int k = n - 1; k >= 0 && m > 1; k--) {
+            if (ins[k] == nullptr || (ins[k]->name != gnd && ins[k]->name != vcc))
+                continue;
+            int v = ins[k]->name == vcc ? 1 : 0;
+            std::vector<int> nb(1 << (m - 1));
+            for (int b = 0; b < (1 << (m - 1)); b++) {
+                int lo = b & ((1 << k) - 1), hi = b >> k;
+                nb[b] = bits[lo | (v << k) | (hi << (k + 1))];
+            }
+            bits = nb;
+            ins.erase(ins.begin() + k);
+            --m;
+            ++folded_pins;
+        }
+        if (m == n)
+            continue;
+        for (int k = 0; k < n; k++)
+            ci->disconnectPort(ctx->idf("I%d", k));
+        for (int k = m; k < n; k++)
+            ci->ports.erase(ctx->idf("I%d", k));
+        for (int k = 0; k < m; k++)
+            ci->connectPort(ctx->idf("I%d", k), ins[k]);
+        Property ni(0, 1 << m);
+        for (int b = 0; b < (1 << m); b++)
+            ni.str[b] = bits[b] ? Property::S1 : Property::S0;
+        ni.update_intval();
+        ci->params[id_INIT] = ni;
+        ci->type = lut_type[m];
+        ++folded_luts;
+    }
+    log_info("lut-const-fold: %d constant inputs folded into the INIT of %d LUTs\n", folded_pins, folded_luts);
+}
+
 bool XilinxPacker::is_constrained(const CellInfo *cell) { return cell->cluster != ClusterId(); }
 
 void XilinxPacker::legalise_muxf_tree(CellInfo *curr, std::vector<CellInfo *> &mux_roots, pool<IdString> &seen_leaves)
@@ -1854,6 +1923,7 @@ void XilinxImpl::pack()
     packer.pack_clocking();
     packer.pack_gt();
     packer.generate_constraints();
+    packer.fold_lut_constants();
     packer.pack_muxfs();
     packer.pack_carries();
     packer.pack_srls();

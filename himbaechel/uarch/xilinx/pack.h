@@ -125,6 +125,7 @@ struct XilinxPacker
     bool can_add_ff_to_cluster(const CellInfo *lut, const CellInfo *ff);
     void pack_lutffs();
     void pair_luts();
+    void fold_lut_constants();
 
     bool is_constrained(const CellInfo *cell);
     void pack_muxfs();
