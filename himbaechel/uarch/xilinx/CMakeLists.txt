@@ -22,6 +22,7 @@ set(SOURCES
     physopt_move.cc
     physopt_decongest.cc
     pins.cc
+    place_metrics.cc
     pins.h
     replicate.cc
     sparse_refine.cc
