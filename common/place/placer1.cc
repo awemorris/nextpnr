@@ -255,7 +255,9 @@ class SAPlacer
         wirelen_t min_wirelen = curr_wirelen_cost;
 
         int n_no_progress = 0;
-        temp = refine ? 1e-7 : cfg.startTemp;
+        // NPNR_SA_REFINE_TEMP=<t>: the refinement after HeAP anneals from t instead of descending greedily
+        // (cost deltas are normalised to the total, so a move worth one net-tile of ~1e6 is ~1e-6)
+        temp = refine ? (getenv("NPNR_SA_REFINE_TEMP") ? atof(getenv("NPNR_SA_REFINE_TEMP")) : 1e-7) : cfg.startTemp;
 
         // Main simulated annealing loop
         for (int iter = 1;; iter++) {
