@@ -200,7 +200,6 @@ void Arch::init_tiles()
 
 void Arch::late_init()
 {
-    BaseArch::init_cell_types();
     BaseArch::init_bel_buckets();
 }
 
