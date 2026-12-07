@@ -20,7 +20,7 @@ function get_dependencies {
 function build_nextpnr {
     mkdir build
     pushd build
-    cmake .. -DARCH=himbaechel -DHIMBAECHEL_UARCH="gowin;xilinx;example;gatemate" -DHIMBAECHEL_EXAMPLE_DEVICES=example \
+    cmake .. -DARCH=himbaechel -DHIMBAECHEL_UARCH="gowin;xilinx;example;gatemate;machxo2" -DHIMBAECHEL_EXAMPLE_DEVICES=example \
         -D HIMBAECHEL_XILINX_DEVICES="xc7a50t" -D HIMBAECHEL_PRJXRAY_DB=${XRAY_DB_PATH} \
         -D HIMBAECHEL_GOWIN_DEVICES="GW1N-9C;GW5A-25A" \
         -D HIMBAECHEL_PEPPERCORN_PATH=${PEPPERCORN_PATH} -DBUILD_TESTS=on
@@ -56,5 +56,7 @@ function run_tests {
 function run_archcheck {
     pushd build
     ./nextpnr-himbaechel --device EXAMPLE --test
+    ./nextpnr-himbaechel --device LCMXO2-1200HC-4SG32C --test
+    ./nextpnr-himbaechel --device LCMXO3LF-6900C-6BG256C --test
     popd
 }
