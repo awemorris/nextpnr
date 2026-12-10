@@ -295,10 +295,12 @@ bool Arch::place()
     } else {
         log_error("Himbächel architecture does not support placer '%s'\n", placer.c_str());
     }
-    std::lock_guard<Context> lock{*getCtx()};
-    uarch->postPlace();
-    getCtx()->settings[getCtx()->id("place")] = 1;
-    archInfoToAttributes();
+    {
+        std::lock_guard<Context> lock{*getCtx()};
+        uarch->postPlace();
+        getCtx()->settings[getCtx()->id("place")] = 1;
+        archInfoToAttributes();
+    }
     return retVal;
 }
 
