@@ -62,7 +62,6 @@
 #include <thread>
 #endif
 
-
 NEXTPNR_NAMESPACE_BEGIN
 
 namespace {
