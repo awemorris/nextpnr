@@ -282,6 +282,9 @@ struct XilinxImpl : HimbaechelAPI
     void fixup_hold();
     // After hold-fix has changed the design: the hold violations left fail the run, or warn with --timing-allow-fail
     void report_hold_left();
+    // Set by hold-fix when it clears the verdict of the timing report after routing: postRoute then judges the hold
+    // violations left, after its last timing analysis
+    bool hold_left_to_judge = false;
     void route_clocks();
     IdString clock_source_port(const NetInfo *net) const;
     void name_clocks_after_ports();

@@ -98,3 +98,22 @@ TEST_F(XilinxHoldFixTest, no_hold_violation_left_passes)
     xil->report_hold_left();
     EXPECT_FALSE(had_nonfatal_error);
 }
+
+// postRoute judges what hold-fix left on the result of its own last timing
+// analysis, which comes after hold-fix's.
+TEST_F(XilinxHoldFixTest, post_route_judges_the_hold_left_after_hold_fix)
+{
+    add_hold_violation("ff1", "D", -0.25);
+    xil->hold_left_to_judge = true;
+    xil->postRoute();
+    EXPECT_TRUE(had_nonfatal_error);
+}
+
+// Without hold-fix the report after routing keeps the verdict: postRoute
+// adds none.
+TEST_F(XilinxHoldFixTest, post_route_without_hold_fix_adds_no_verdict)
+{
+    add_hold_violation("ff1", "D", -0.25);
+    xil->postRoute();
+    EXPECT_FALSE(had_nonfatal_error);
+}

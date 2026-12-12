@@ -339,7 +339,9 @@ static BelId place_hold_buffer(XilinxImpl *impl, Context *ctx, CellInfo *buf, Lo
 // clears that error to judge the result again, and that analysis prints no
 // paths, so nothing else fails the run for the violations still there.  They
 // fail it here, in one line (their paths were printed after routing), or only
-// warn with --timing-allow-fail, as the report after routing does.
+// warn with --timing-allow-fail, as the report after routing does.  postRoute
+// calls it after its last timing analysis, so that the result judged is the
+// one of the finished design.
 void XilinxImpl::report_hold_left()
 {
     const auto &left = ctx->timing_result.min_delay_violations;
@@ -965,11 +967,13 @@ void XilinxImpl::fixup_hold()
         // run without --timing-allow-fail and still surface real timing
         // failures.  The fmax is computed too: update_results replaces
         // ctx->timing_result, which --report reads, and without it the report
-        // of a fixed design has an empty fmax.
+        // of a fixed design has an empty fmax.  postRoute calls
+        // report_hold_left after its last timing analysis: re-binding the
+        // permuted LUT inputs analyses the design again after this one.
         had_nonfatal_error = false;
         timing_analysis(ctx, false /*histogram*/, true /*fmax*/, false /*path*/, true /*warn_on_failure*/,
                         true /*update_results*/);
-        report_hold_left();
+        hold_left_to_judge = true;
     }
 }
 
