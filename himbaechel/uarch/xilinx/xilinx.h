@@ -280,6 +280,7 @@ struct XilinxImpl : HimbaechelAPI
     // X_ORIG_PORT_A1 to A6 as this context's ids: getCellDelay looks a LUT's inputs up by them.
     IdString x_orig_port_ids[6];
     void fixup_hold();
+    BelId place_hold_buffer(CellInfo *buf, Loc origin); // a bel for a hold-fix buffer near origin (tests call it directly)
     // After hold-fix has changed the design: the hold violations left fail the run, or warn with --timing-allow-fail
     void report_hold_left();
     // Set by hold-fix when it clears the verdict of the timing report after routing: postRoute then judges the hold

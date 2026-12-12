@@ -46,8 +46,10 @@ NEXTPNR_NAMESPACE_BEGIN
 
 namespace {
 constexpr int DEFAULT_MAX_PASSES = 8;
-// How far out (in tiles) to look for a free LUT bel to host a buffer.
-constexpr int PLACE_SEARCH_RADIUS = 12;
+// How far out (in tiles) to look for a free LUT bel to host a buffer. A buffer needs a slice tile with every bel free,
+// and a dense design leaves few: in litex-ddr-arty-s7 on the xc7s50 the nearest were 19 and 24 tiles from the block
+// RAM inputs that needed one.
+constexpr int PLACE_SEARCH_RADIUS = 32;
 // Hold deficits up to this are fixed by a routing detour (no cell); larger ones
 // by a feedthrough LUT.  A detour adds pure interconnect delay, so it is the
 // cheaper fix when a few extra hops suffice; beyond that a buffer is more
@@ -269,7 +271,7 @@ static bool detour_arc(Context *ctx, NetInfo *net, WireId sink_wire, delay_t ext
 // `origin`.  Binds and validates each candidate; a lone combinational LUT is
 // legal in any otherwise-free 6-LUT bel, so this normally succeeds on the
 // first ring.  Returns the chosen bel, or BelId() if none validated.
-static BelId place_hold_buffer(XilinxImpl *impl, Context *ctx, CellInfo *buf, Loc origin)
+BelId XilinxImpl::place_hold_buffer(CellInfo *buf, Loc origin)
 {
     auto try_tile = [&](int x, int y) -> BelId {
         bool tile_on_grid = x >= 0 && y >= 0 && x < ctx->getGridDimX() && y < ctx->getGridDimY();
@@ -305,7 +307,8 @@ static BelId place_hold_buffer(XilinxImpl *impl, Context *ctx, CellInfo *buf, Lo
             if (!tile_free)
                 continue;
             ctx->bindBel(bel, buf, STRENGTH_STRONG);
-            if (impl->isBelLocationValid(bel))
+            const bool buffer_bel_is_legal = isBelLocationValid(bel);
+            if (buffer_bel_is_legal)
                 return bel;
             ctx->unbindBel(bel);
         }
@@ -815,7 +818,7 @@ void XilinxImpl::fixup_hold()
             // Place each buffer near its sink; on the rare failure, undo the
             // splice so the netlist stays consistent.
             for (auto &p : pending) {
-                BelId bel = place_hold_buffer(this, ctx, p.buf, p.origin);
+                BelId bel = place_hold_buffer(p.buf, p.origin);
                 const bool buffer_found_a_bel = bel != BelId();
                 if (buffer_found_a_bel) {
                     placed++;
