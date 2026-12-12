@@ -525,7 +525,8 @@ void XC7Packer::bind_constrained_regional_buffers()
         const bool is_regional_buffer = regional_types.count(ci->type) > 0;
         auto attr = ci->attrs.find(id_BEL);
         const bool has_a_bel_attribute = attr != ci->attrs.end();
-        if (!is_regional_buffer || !has_a_bel_attribute)
+        const bool nothing_to_bind = !is_regional_buffer || !has_a_bel_attribute;
+        if (nothing_to_bind)
             continue;
         // A bel that does not exist, is of another type or is taken is
         // reported by the placer, which checks every BEL attribute.
@@ -539,7 +540,8 @@ void XC7Packer::bind_constrained_regional_buffers()
             log_error("%s '%s' has LOC '%s' and BEL '%s', which name different bels\n", ci->type.c_str(ctx),
                       ctx->nameOf(ci), ci->attrs.count(id_LOC) ? ci->attrs.at(id_LOC).as_string().c_str() : "?",
                       attr->second.as_string().c_str());
-        if (is_bound)
+        const bool its_loc_already_bound_it = is_bound;
+        if (its_loc_already_bound_it)
             continue;
         const bool bel_can_take_the_cell =
                 bel != BelId() && ctx->isValidBelForCellType(ci->type, bel) && ctx->checkBelAvail(bel);
