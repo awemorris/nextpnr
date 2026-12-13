@@ -149,7 +149,8 @@ void XC7Packer::tie_open_carry_inputs()
 void XC7Packer::place_chain_by_carry4_bels(const std::vector<CellInfo *> &carry4s,
                                            const std::vector<std::pair<int, std::string>> &placed_carry4s)
 {
-    if (placed_carry4s.empty())
+    const bool no_carry4_has_a_bel = placed_carry4s.empty();
+    if (no_carry4_has_a_bel)
         return;
     CellInfo *root = carry4s.front();
     // The BEL as the design wrote it, for messages
@@ -322,7 +323,8 @@ void XC7Packer::pack_carries()
             CellInfo *muxcy = grp.muxcys.at(i), *xorcy = grp.xorcys.at(i);
             auto placed = placed_carry4_of_muxcy.find(muxcy->name);
             const bool muxcy_starts_a_placed_carry4 = placed != placed_carry4_of_muxcy.end();
-            if (muxcy_starts_a_placed_carry4 && z != 0)
+            const bool placed_carry4_starts_partway = muxcy_starts_a_placed_carry4 && z != 0;
+            if (placed_carry4_starts_partway)
                 log_error("CARRY4 '%s' has BEL '%s', but its carry chain starts %d position(s) into a CARRY4, "
                           "so it cannot be packed back on its own\n",
                           placed->second.first.c_str(ctx),
@@ -330,12 +332,14 @@ void XC7Packer::pack_carries()
                                   ? uarch->user_bels.at(placed->second.first).first.c_str()
                                   : placed->second.second.c_str(),
                           z);
-            if (z == 0 && muxcy_starts_a_placed_carry4) {
+            const bool starts_a_packed_carry4 = z == 0;
+            const bool rebuilds_a_placed_carry4 = starts_a_packed_carry4 && muxcy_starts_a_placed_carry4;
+            if (rebuilds_a_placed_carry4) {
                 // The netlist's own CARRY4, rebuilt: it keeps the name and the BEL,
                 // and check_user_bels() checks it under that name.
                 carry4s.push_back(create_cell(id_CARRY4, placed->second.first));
                 placed_carry4s.emplace_back(i / 4, placed->second.second);
-            } else if (z == 0) {
+            } else if (starts_a_packed_carry4) {
                 carry4s.push_back(create_cell(id_CARRY4, ctx->idf("%s$PACKED_CARRY4$", muxcy->name.c_str(ctx))));
             }
             CellInfo *c4 = carry4s.back();
