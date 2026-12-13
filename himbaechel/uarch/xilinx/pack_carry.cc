@@ -186,6 +186,20 @@ void XC7Packer::place_chain_by_carry4_bels(const std::vector<CellInfo *> &carry4
         root_set_by = c4;
         root_set_by_bel = placed.second;
     }
+    // The chain's offsets are fixed, so every CARRY4 of it needs a CARRY4 site
+    // at its offset from the root; the placer cannot place the chain otherwise.
+    Loc root_loc = ctx->getBelLocation(root_bel);
+    for (size_t i = 0; i < carry4s.size(); i++) {
+        Loc loc = root_loc;
+        loc.y += carry4s.at(i)->constr_y;
+        loc.z = BEL_CARRY4;
+        const bool carry4_site_at_offset = ctx->getBelByLocation(loc) != BelId();
+        if (!carry4_site_at_offset)
+            log_error("CARRY4 '%s' has BEL '%s', but its chain of %d CARRY4s would then need a CARRY4 on a row "
+                      "with none, %d row(s) above the chain's start (for CARRY4 %d of the chain)\n",
+                      root_set_by->name.c_str(ctx), design_bel(root_set_by, root_set_by_bel).c_str(),
+                      int(carry4s.size()), -carry4s.at(i)->constr_y, int(i));
+    }
     // The placer binds the root, and the cluster around it, by the root's BEL.
     root->attrs[id_BEL] = ctx->getBelName(root_bel).str(ctx);
 }
