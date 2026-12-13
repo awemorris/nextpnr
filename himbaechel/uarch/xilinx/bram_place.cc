@@ -292,7 +292,8 @@ bool XilinxImpl::place_brams_by_group()
     auto try_bind = [&](CellInfo *ci, BelId bel) {
         const bool wrong_type = !ctx->isValidBelForCellType(ci->type, bel);
         const bool site_taken = !ctx->checkBelAvail(bel);
-        if (wrong_type || site_taken)
+        const bool site_unusable = wrong_type || site_taken;
+        if (site_unusable)
             return false;
         ctx->bindBel(bel, ci, STRENGTH_USER);
         const bool location_invalid = !ctx->isBelLocationValid(bel);
@@ -329,7 +330,8 @@ bool XilinxImpl::place_brams_by_group()
                 if (bound_here)
                     moved++;
             }
-            if (!bound) {
+            const bool not_moved = !bound;
+            if (not_moved) {
                 const bool kept_its_site = try_bind(ci, old_bel);
                 if (!kept_its_site)
                     log_error("bram-place: block RAM '%s' cannot return to %s\n", ctx->nameOf(ci),
