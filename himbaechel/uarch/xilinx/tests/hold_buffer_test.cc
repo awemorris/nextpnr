@@ -115,4 +115,5 @@ TEST_F(XilinxHoldBufferTest, a_buffer_takes_the_only_free_slice_tile_twenty_tile
     const Loc at = ctx->getBelLocation(bel);
     EXPECT_EQ(at.x, free_tile.x);
     EXPECT_EQ(at.y, free_tile.y);
+    EXPECT_EQ(ctx->getBoundBelCell(bel), buf);
 }
