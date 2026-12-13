@@ -1777,6 +1777,11 @@ void XilinxImpl::postRoute()
         timing_analysis(ctx, false /*histogram*/, true /*fmax*/, ctx->detailed_timing_report /*path*/, false /*warn*/,
                         true /*update_results*/);
     }
+    // When hold-fix cleared the verdict of the report after routing, judge the hold violations left on the last
+    // analysis: the one above, or hold-fix's own when no input was moved.
+    const bool hold_fix_cleared_the_verdict = hold_left_to_judge;
+    if (hold_fix_cleared_the_verdict)
+        report_hold_left();
     // After the last timing analysis: hold-fix runs one, and so does the re-bind above, and each keys the results by
     // net name again, while --report should carry the port names.
     name_clocks_after_ports();
