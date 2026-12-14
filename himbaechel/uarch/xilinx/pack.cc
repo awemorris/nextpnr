@@ -475,6 +475,10 @@ bool XilinxPacker::can_add_ff_to_cluster(const CellInfo *lut, const CellInfo *ff
 void XilinxPacker::pack_lutffs()
 {
     int pairs = 0;
+    int skipped_shared = 0;
+    const bool sole_only = ctx->args.options.count("lutff-sole") &&
+                           ctx->args.options.at("lutff-sole").as<std::string>() != "0" &&
+                           ctx->args.options.at("lutff-sole").as<std::string>() != "off";
     for (auto &cell : ctx->cells) {
         CellInfo *ci = cell.second.get();
         if (ci->cluster != ClusterId() || !ci->constr_children.empty())
@@ -517,6 +521,13 @@ void XilinxPacker::pack_lutffs()
                 ci->constr_z = lut->constr_z + (BEL_FF - BEL_6LUT);
                 ++pairs;
             } else {
+                // -o lutff-sole=1: a LUT whose output has other loads keeps its flip-flop out of its cluster.
+                // Vivado places such a flip-flop beside its LUT 5-13% of the time, the forced pair 37-79%,
+                // which ties two cells with different connections to one position.
+                if (sole_only && d->users.entries() != 1) {
+                    ++skipped_shared;
+                    continue;
+                }
                 // a shift register or memory LUT writes on its own clock, which the flipflop in the same
                 // half-slice must share, edge included
                 NetInfo *lut_clk = lut->getPort(id_CLK);
@@ -558,6 +569,9 @@ void XilinxPacker::pack_lutffs()
         }
     }
     log_info("Constrained %d LUTFF pairs.\n", pairs);
+    if (skipped_shared)
+        log_info("lutff-sole: %d flip-flops left out of their LUT's cluster, the LUT has other loads.\n",
+                 skipped_shared);
 }
 
 // -o lut-pair=1: put two small LUTs that together read at most five nets into the 6LUT and 5LUT of one

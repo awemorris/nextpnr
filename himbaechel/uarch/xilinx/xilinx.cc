@@ -103,6 +103,8 @@ po::options_description XilinxImpl::getUArchOptions()
     specific.add_options()("carry-s-keep", po::value<std::string>(),
                            "1: a LUT (also a LUT6) driving carry S keeps its position, the DI taking the bypass pin "
                            "(on with preplaced-share)");
+    specific.add_options()("lutff-sole", po::value<std::string>(),
+                           "1: put a flip-flop in its LUT's cluster only when it is the LUT's sole load");
     specific.add_options()("lut-pair", po::value<std::string>(),
                            "1: pair small LUTs that share inputs into the 6LUT and 5LUT of one position before placement");
     specific.add_options()("ff-o5-pass", po::value<std::string>(),

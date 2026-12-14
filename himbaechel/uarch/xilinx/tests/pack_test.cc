@@ -791,6 +791,52 @@ static int di_lut_count(Context *ctx)
     return n;
 }
 
+// A LUT driving a flip-flop's D and, with `shared`, one other load, as pack_lutffs() sees them
+static CellInfo *lut_feeding_ff(Context *ctx, bool shared)
+{
+    CellInfo *lut = ctx->createCell(ctx->id("lut"), id_SLICE_LUTX);
+    lut->addInput(id_A1);
+    lut->addOutput(id_O6);
+    lut->connectPort(id_A1, fabric_net(ctx, "lut_in"));
+    NetInfo *q = ctx->createNet(ctx->id("lut_o"));
+    lut->connectPort(id_O6, q);
+    CellInfo *ff = ctx->createCell(ctx->id("ff"), id_SLICE_FFX);
+    ff->addInput(id_D);
+    ff->connectPort(id_D, q);
+    if (shared) {
+        CellInfo *other = ctx->createCell(ctx->id("other"), id_SLICE_LUTX);
+        other->addInput(id_A1);
+        other->connectPort(id_A1, q);
+    }
+    return ff;
+}
+
+TEST_F(XilinxPackTest, lutff_pairs_a_lut_with_other_loads_by_default)
+{
+    CellInfo *ff = lut_feeding_ff(ctx, true);
+    XC7Packer p(ctx, xil);
+    p.pack_lutffs();
+    EXPECT_EQ(ff->cluster, ctx->id("lut"));
+}
+
+TEST_F(XilinxPackTest, lutff_sole_leaves_a_flip_flop_out_when_the_lut_has_other_loads)
+{
+    ctx->args.options.insert(std::make_pair("lutff-sole", po::variable_value(std::string("1"), false)));
+    CellInfo *ff = lut_feeding_ff(ctx, true);
+    XC7Packer p(ctx, xil);
+    p.pack_lutffs();
+    EXPECT_EQ(ff->cluster, ClusterId());
+}
+
+TEST_F(XilinxPackTest, lutff_sole_still_pairs_a_flip_flop_that_is_the_sole_load)
+{
+    ctx->args.options.insert(std::make_pair("lutff-sole", po::variable_value(std::string("1"), false)));
+    CellInfo *ff = lut_feeding_ff(ctx, false);
+    XC7Packer p(ctx, xil);
+    p.pack_lutffs();
+    EXPECT_EQ(ff->cluster, ctx->id("lut"));
+}
+
 // Two CARRY4s chained (b's CI from a's CO[3]), each with a reference BEL as -o preplaced leaves it before
 // packing; the packed chain's root takes the place the reference gives the chain.
 static CellInfo *chained_carry4s_at(Context *ctx, BelId a_bel, BelId b_bel)
