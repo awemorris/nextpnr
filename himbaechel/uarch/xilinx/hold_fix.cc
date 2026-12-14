@@ -53,7 +53,8 @@ constexpr int PLACE_SEARCH_RADIUS = 32;
 // Hold deficits up to this are fixed by a routing detour (no cell); larger ones
 // by a feedthrough LUT.  A detour adds pure interconnect delay, so it is the
 // cheaper fix when a few extra hops suffice; beyond that a buffer is more
-// compact than a long, congestion-prone scenic route.  Override with
+// compact than a long, congestion-prone scenic route.  A detour also adds at
+// most this much more than the deficit.  Override with
 // --xilinx-hold-detour-max <ns>.
 constexpr double DEFAULT_DETOUR_MAX_NS = 0.5;
 // Tiles of slack around the branch..sink box the detour search may roam.
@@ -75,14 +76,17 @@ static delay_t step_delay(Context *ctx, PipId pip)
     return ctx->getPipDelay(pip).maxDelay() + ctx->getWireDelay(ctx->getPipDstWire(pip)).maxDelay();
 }
 
-// Lengthen the routing to ONE sink of `net` by at least `extra_delay`, adding no
-// cell: rip that sink's private branch and re-bind it along a more circuitous
-// path.  Best-effort and side-effect-free on failure -- if it cannot reach the
-// sink with enough delay it restores the original routing exactly and returns
-// false, so the caller can fall back to a feedthrough buffer.
-static bool detour_arc(Context *ctx, NetInfo *net, WireId sink_wire, delay_t extra_delay)
+// Lengthen the routing to ONE sink of `net` by at least `extra_delay` and by at most `extra_delay + max_overshoot`,
+// adding no cell: rip that sink's private branch and re-bind it along a more circuitous path.  The new branch leaves the
+// net's tree at one of its wires in the branch..sink box, goes to some wire w by the shortest route, and from w to the
+// sink by the shortest route.  Of those paths with no wire twice, the one that reaches the sink earliest while still
+// meeting the target is taken, so that the arc gets the delay it lacks and little more.  If no such path exists, or one
+// of its wires cannot be bound, the original routing is put back exactly as it was (pips and strengths) and false is
+// returned, so the caller can fall back to a feedthrough buffer.
+bool XilinxImpl::detour_hold_arc(NetInfo *net, const PortRef &sink, delay_t extra_delay, delay_t max_overshoot)
 {
-    bool sink_is_routed = sink_wire != WireId() && net->wires.count(sink_wire);
+    const WireId sink_wire = ctx->getNetinfoSinkWire(net, sink, 0);
+    const bool sink_is_routed = sink_wire != WireId() && net->wires.count(sink_wire);
     if (!sink_is_routed)
         return false;
 
@@ -90,19 +94,21 @@ static bool detour_arc(Context *ctx, NetInfo *net, WireId sink_wire, delay_t ext
     dict<WireId, int> child_count;
     for (auto &wp : net->wires) {
         PipId pip = wp.second.pip;
-        if (pip != PipId())
+        const bool wire_has_a_driving_pip = pip != PipId();
+        if (wire_has_a_driving_pip)
             child_count[ctx->getPipSrcWire(pip)]++;
     }
 
-    // Walk sink -> src to the branch point (a wire with >1 child, or the src),
-    // saving this sink's private wires and their driving pips for rollback.
+    // Walk sink -> src to the branch point (a wire with >1 child, or the src), saving this sink's private wires,
+    // their driving pips and the strength each was bound with, to put them back on failure.
     std::vector<WireId> priv;
     std::vector<PipId> priv_pips;
+    std::vector<PlaceStrength> priv_strengths;
     WireId cur = sink_wire, branch = WireId();
     delay_t branch_delay = 0;
     for (int guard = 0; guard < 100000; guard++) {
         auto it = net->wires.find(cur);
-        bool reached_net_source = it == net->wires.end() || it->second.pip == PipId();
+        const bool reached_net_source = it == net->wires.end() || it->second.pip == PipId();
         if (reached_net_source) {
             branch = cur;
             break;
@@ -110,41 +116,70 @@ static bool detour_arc(Context *ctx, NetInfo *net, WireId sink_wire, delay_t ext
         PipId pip = it->second.pip;
         priv.push_back(cur);
         priv_pips.push_back(pip);
+        priv_strengths.push_back(it->second.strength);
         branch_delay += step_delay(ctx, pip);
         WireId parent = ctx->getPipSrcWire(pip);
-        bool parent_is_branch_point = child_count.at(parent) > 1;
+        const bool parent_is_branch_point = child_count.at(parent) > 1;
         if (parent_is_branch_point) {
             branch = parent;
             break;
         }
         cur = parent;
     }
-    bool found_private_branch = branch != WireId() && !priv.empty();
+    const bool found_private_branch = branch != WireId() && !priv.empty();
     if (!found_private_branch)
         return false;
-    delay_t target = branch_delay + extra_delay;
+    const pool<WireId> priv_set(priv.begin(), priv.end());
+
+    // The delay from the net's source to each wire of its tree.  The new branch may leave the tree at any of its wires,
+    // not only where the old one left: around a dense block of LUT RAMs every other exit of that wire can be taken.
+    dict<WireId, delay_t> arrival;
+    std::function<delay_t(WireId)> arrival_at = [&](WireId w) -> delay_t {
+        auto known = arrival.find(w);
+        const bool arrival_is_known = known != arrival.end();
+        if (arrival_is_known)
+            return known->second;
+        auto it = net->wires.find(w);
+        const bool is_the_source = it == net->wires.end() || it->second.pip == PipId();
+        const delay_t d = is_the_source ? 0 : arrival_at(ctx->getPipSrcWire(it->second.pip)) + step_delay(ctx, it->second.pip);
+        arrival[w] = d;
+        return d;
+    };
+    const delay_t target = arrival_at(branch) + branch_delay + extra_delay;
+    const delay_t limit = target + max_overshoot;
 
     // Search box: the branch..sink bounding box, expanded by a margin.
     int bx, by, sx, sy;
     wire_xy(ctx, branch, bx, by);
     wire_xy(ctx, sink_wire, sx, sy);
-    int x0 = std::min(bx, sx) - DETOUR_BBOX_MARGIN, x1 = std::max(bx, sx) + DETOUR_BBOX_MARGIN;
-    int y0 = std::min(by, sy) - DETOUR_BBOX_MARGIN, y1 = std::max(by, sy) + DETOUR_BBOX_MARGIN;
+    const int x0 = std::min(bx, sx) - DETOUR_BBOX_MARGIN, x1 = std::max(bx, sx) + DETOUR_BBOX_MARGIN;
+    const int y0 = std::min(by, sy) - DETOUR_BBOX_MARGIN, y1 = std::max(by, sy) + DETOUR_BBOX_MARGIN;
     auto in_box = [&](WireId w) {
         int x, y;
         wire_xy(ctx, w, x, y);
         return x >= x0 && x <= x1 && y >= y0 && y <= y1;
     };
+    // The wires of the tree the new branch can leave from: those in the box, but the private branch's.
+    auto is_an_exit = [&](WireId w) {
+        const bool on_the_tree = net->wires.count(w) != 0 && priv_set.count(w) == 0;
+        return on_the_tree && in_box(w);
+    };
+    // A wire the new branch may use: one of the private branch's (ripped before binding), or a free one in the box that
+    // the arch does not withhold (-o pr-reserve).  The rest of the net's tree is not: a wire has one driving pip.
+    delay_t earliest_exit = limit;
+    for (auto &wp : net->wires) {
+        const bool exit_is_earlier = is_an_exit(wp.first) && arrival_at(wp.first) < earliest_exit;
+        if (exit_is_earlier)
+            earliest_exit = arrival_at(wp.first);
+    }
     auto usable = [&](WireId w) {
-        NetInfo *b = ctx->getBoundWireNet(w);
-        // already ours (the branch/tree), or free and not withheld by the arch (-o pr-reserve)
-        return b == net || (b == nullptr && ctx->checkWireAvail(w));
+        const bool is_private = priv_set.count(w) != 0;
+        if (is_private)
+            return true;
+        const bool is_free = ctx->getBoundWireNet(w) == nullptr && ctx->checkWireAvail(w);
+        return is_free && in_box(w);
     };
 
-    // Dijkstra backwards from the sink over uphill pips: distT[w] = cheapest
-    // delay from w down to the sink; next_pip[w] = the downhill pip to take.
-    dict<WireId, delay_t> distT;
-    dict<WireId, PipId> next_pip;
     struct QE
     {
         delay_t d;
@@ -154,117 +189,162 @@ static bool detour_arc(Context *ctx, NetInfo *net, WireId sink_wire, delay_t ext
     {
         bool operator()(const QE &a, const QE &b) const { return a.d > b.d; }
     };
-    std::priority_queue<QE, std::vector<QE>, QCmp> pq;
-    distT[sink_wire] = 0;
-    pq.push({0, sink_wire});
-    while (!pq.empty()) {
-        QE e = pq.top();
-        pq.pop();
-        bool stale_queue_entry = e.d > distT.at(e.w);
-        if (stale_queue_entry)
-            continue;
-        for (PipId up : ctx->getPipsUphill(e.w)) {
-            WireId s = ctx->getPipSrcWire(up);
-            // The pip must be available too, not just the wire: a LUT
-            // route-through pip is only usable while its LUT bel is free,
-            // and a detour through an occupied LUT writes a second INIT
-            // over the cell's (the FASM then carries both).
-            bool candidate_wire = usable(s) && in_box(s) && ctx->checkPipAvailForNet(up, net);
-            if (!candidate_wire)
+
+    // Dijkstra backwards from the sink over uphill pips: distT[w] = cheapest delay from w down to the sink;
+    // next_pip[w] = the downhill pip to take.  It stops at the wires of the tree, and where even the earliest exit would
+    // reach the sink past the limit.
+    dict<WireId, delay_t> distT;
+    dict<WireId, PipId> next_pip;
+    {
+        std::priority_queue<QE, std::vector<QE>, QCmp> pq;
+        distT[sink_wire] = 0;
+        pq.push({0, sink_wire});
+        while (!pq.empty()) {
+            QE e = pq.top();
+            pq.pop();
+            const bool stale_queue_entry = e.d > distT.at(e.w);
+            const bool reached_the_tree = is_an_exit(e.w);
+            const bool nothing_to_expand = stale_queue_entry || reached_the_tree;
+            if (nothing_to_expand)
                 continue;
-            delay_t nd = e.d + step_delay(ctx, up);
-            auto it = distT.find(s);
-            bool shorter_path_to_sink = it == distT.end() || nd < it->second;
-            if (shorter_path_to_sink) {
-                distT[s] = nd;
-                next_pip[s] = up; // downhill pip s -> e.w
-                pq.push({nd, s});
+            for (PipId up : ctx->getPipsUphill(e.w)) {
+                WireId s = ctx->getPipSrcWire(up);
+                // The pip must be available too, not just the wire: a LUT route-through pip is only usable while its
+                // LUT bel is free, and a detour through an occupied LUT writes a second INIT over the cell's (the
+                // FASM then carries both).
+                const bool candidate_wire = (is_an_exit(s) || usable(s)) && ctx->checkPipAvailForNet(up, net);
+                if (!candidate_wire)
+                    continue;
+                const delay_t nd = e.d + step_delay(ctx, up);
+                const bool past_the_limit = earliest_exit + nd > limit;
+                if (past_the_limit)
+                    continue;
+                auto it = distT.find(s);
+                const bool shorter_path_to_sink = it == distT.end() || nd < it->second;
+                if (shorter_path_to_sink) {
+                    distT[s] = nd;
+                    next_pip[s] = up; // downhill pip s -> e.w
+                    pq.push({nd, s});
+                }
             }
         }
     }
-    if (!distT.count(branch))
-        return false; // sink unreachable from branch within the box
 
-    // Rip this sink's private branch (leaving the shared trunk intact).
-    for (WireId w : priv)
-        if (net->wires.count(w))
-            ctx->unbindWire(w);
-
-    auto rollback = [&]() {
-        // Re-bind the saved private branch exactly as it was.
-        for (int i = int(priv.size()) - 1; i >= 0; i--) {
-            WireId w = priv[i];
-            if (ctx->getBoundWireNet(w) == nullptr)
-                ctx->bindPip(priv_pips[i], net, STRENGTH_STRONG);
+    // Dijkstra forwards from every exit of the tree that reaches the sink, each starting at its delay from the net's
+    // source: distS[w] = the earliest arrival at w; prev_pip[w] = the pip that reaches it (none at an exit).  Only
+    // wires that still reach the sink count.
+    dict<WireId, delay_t> distS;
+    dict<WireId, PipId> prev_pip;
+    {
+        std::priority_queue<QE, std::vector<QE>, QCmp> pq;
+        for (auto &wp : net->wires) {
+            const bool exit_reaches_the_sink = is_an_exit(wp.first) && distT.count(wp.first) != 0;
+            if (!exit_reaches_the_sink)
+                continue;
+            const delay_t d = arrival_at(wp.first);
+            distS[wp.first] = d;
+            pq.push({d, wp.first});
         }
+        while (!pq.empty()) {
+            QE e = pq.top();
+            pq.pop();
+            const bool stale_queue_entry = e.d > distS.at(e.w);
+            const bool reached_the_sink = e.w == sink_wire;
+            const bool nothing_to_expand = stale_queue_entry || reached_the_sink;
+            if (nothing_to_expand)
+                continue;
+            for (PipId dh : ctx->getPipsDownhill(e.w)) {
+                WireId n = ctx->getPipDstWire(dh);
+                const bool candidate_wire = usable(n) && distT.count(n) && ctx->checkPipAvailForNet(dh, net);
+                if (!candidate_wire)
+                    continue;
+                const delay_t nd = e.d + step_delay(ctx, dh);
+                const bool past_the_limit = nd + distT.at(n) > limit;
+                if (past_the_limit)
+                    continue;
+                auto it = distS.find(n);
+                const bool earlier_arrival = it == distS.end() || nd < it->second;
+                if (earlier_arrival) {
+                    distS[n] = nd;
+                    prev_pip[n] = dh;
+                    pq.push({nd, n});
+                }
+            }
+        }
+    }
+
+    // The wires the path can go through, by the arrival at the sink through each, the earliest first.
+    struct Via
+    {
+        delay_t total;
+        WireId w;
     };
+    std::vector<Via> vias;
+    for (auto &ds : distS) {
+        const delay_t total = ds.second + distT.at(ds.first);
+        const bool meets_the_target = total >= target && total <= limit;
+        if (meets_the_target)
+            vias.push_back({total, ds.first});
+    }
+    std::sort(vias.begin(), vias.end(), [](const Via &a, const Via &b) {
+        const bool same_total = a.total == b.total;
+        if (same_total)
+            return a.w < b.w;
+        return a.total < b.total;
+    });
 
-    // Greedily wander downhill from the branch to accumulate delay, always
-    // keeping the sink reachable (distT finite), then follow the shortest tail.
+    // The first via whose two halves share no wire: from the exit it leaves the tree at, to the via, to the sink.
     std::vector<PipId> path;
-    pool<WireId> used;
-    used.insert(branch);
-    cur = branch;
-    delay_t acc = 0;
-    for (int guard = 0; guard < 100000 && cur != sink_wire; guard++) {
-        bool enough_delay_banked = acc + distT.at(cur) >= target;
-        if (enough_delay_banked)
-            break; // take the shortest tail below
-        PipId best;
-        WireId best_w;
-        delay_t best_score = std::numeric_limits<delay_t>::min();
-        for (PipId dh : ctx->getPipsDownhill(cur)) {
-            WireId n = ctx->getPipDstWire(dh);
-            bool can_extend_path = !used.count(n) && distT.count(n) && usable(n) && ctx->checkPipAvailForNet(dh, net);
-            if (!can_extend_path)
-                continue;
-            delay_t total = acc + step_delay(ctx, dh) + distT.at(n);
-            // Prefer the largest total not exceeding target; penalise overshoot.
-            delay_t score = (total <= target) ? total : (2 * target - total);
-            if (score > best_score) {
-                best_score = score;
-                best = dh;
-                best_w = n;
+    for (const Via &v : vias) {
+        std::vector<PipId> head, tail;
+        pool<WireId> seen;
+        bool repeats_a_wire = false;
+        for (WireId w = v.w; prev_pip.count(w) != 0; w = ctx->getPipSrcWire(prev_pip.at(w))) {
+            const bool wire_seen = !seen.insert(w).second;
+            if (wire_seen) {
+                repeats_a_wire = true;
+                break;
             }
+            head.push_back(prev_pip.at(w));
         }
-        if (best == PipId())
-            break; // dead end -- fall through to the shortest tail
-        path.push_back(best);
-        acc += step_delay(ctx, best);
-        used.insert(best_w);
-        cur = best_w;
+        for (WireId w = v.w; !repeats_a_wire && w != sink_wire;) {
+            PipId p = next_pip.at(w);
+            w = ctx->getPipDstWire(p);
+            const bool wire_seen = !seen.insert(w).second || is_an_exit(w);
+            if (wire_seen)
+                repeats_a_wire = true;
+            tail.push_back(p);
+        }
+        const bool via_makes_a_loop = repeats_a_wire;
+        if (via_makes_a_loop)
+            continue;
+        path.assign(head.rbegin(), head.rend());
+        path.insert(path.end(), tail.begin(), tail.end());
+        break;
     }
-    // Shortest tail from cur to the sink.
-    for (int guard = 0; guard < 100000 && cur != sink_wire; guard++) {
-        auto it = next_pip.find(cur);
-        if (it == next_pip.end())
-            break;
-        path.push_back(it->second);
-        acc += step_delay(ctx, it->second);
-        cur = ctx->getPipDstWire(it->second);
-    }
-    bool detour_reached_sink = cur == sink_wire;
-    if (!detour_reached_sink) {
-        rollback();
-        return false;
-    }
+    const bool found_a_path = !path.empty();
+    if (!found_a_path)
+        return false; // nothing was ripped yet
 
-    // Bind the detour.  Any collision (a wire taken since Dijkstra) aborts and
-    // restores the original branch.
+    // Rip this sink's private branch (leaving the rest of the tree intact), and bind the detour.  Any collision (a pip
+    // a wire of the path cannot take) unbinds what was bound and puts the original branch back.
+    for (WireId w : priv)
+        ctx->unbindWire(w);
     std::vector<PipId> bound;
     for (PipId p : path) {
-        WireId d = ctx->getPipDstWire(p);
-        bool wire_taken_since_search = ctx->getBoundWireNet(d) != nullptr || !ctx->checkPipAvailForNet(p, net);
-        if (wire_taken_since_search) {
+        const WireId d = ctx->getPipDstWire(p);
+        const bool wire_taken = ctx->getBoundWireNet(d) != nullptr || !ctx->checkPipAvailForNet(p, net);
+        if (wire_taken) {
             for (int i = int(bound.size()) - 1; i >= 0; i--)
                 ctx->unbindPip(bound[i]);
-            rollback();
+            for (int i = int(priv.size()) - 1; i >= 0; i--)
+                ctx->bindPip(priv_pips[i], net, priv_strengths[i]);
             return false;
         }
         ctx->bindPip(p, net, STRENGTH_LOCKED);
         bound.push_back(p);
     }
-    return acc >= target;
+    return true;
 }
 
 // Try to place `buf` at a free SLICE_LUTX 6-LUT bel, searching outward from
@@ -589,8 +669,8 @@ void XilinxImpl::fixup_hold()
                 PortRef pr;
                 pr.cell = sink;
                 pr.port = t.sink_port;
-                WireId sink_wire = ctx->getNetinfoSinkWire(net, pr, 0);
-                if (detour_arc(ctx, net, sink_wire, t.extra)) {
+                const bool detour_was_bound = detour_hold_arc(net, pr, t.extra, detour_max);
+                if (detour_was_bound) {
                     detoured++;
                     continue;
                 }
