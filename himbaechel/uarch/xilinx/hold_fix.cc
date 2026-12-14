@@ -133,16 +133,33 @@ bool XilinxImpl::detour_hold_arc(NetInfo *net, const PortRef &sink, delay_t extr
 
     // The delay from the net's source to each wire of its tree.  The new branch may leave the tree at any of its wires,
     // not only where the old one left: around a dense block of LUT RAMs every other exit of that wire can be taken.
+    // It walks up to a wire whose delay is known (or to the source) and fills in the wires below on the way back,
+    // without recursion: a path from the source can be as long as the route is.
     dict<WireId, delay_t> arrival;
-    std::function<delay_t(WireId)> arrival_at = [&](WireId w) -> delay_t {
-        auto known = arrival.find(w);
-        const bool arrival_is_known = known != arrival.end();
-        if (arrival_is_known)
-            return known->second;
-        auto it = net->wires.find(w);
-        const bool is_the_source = it == net->wires.end() || it->second.pip == PipId();
-        const delay_t d = is_the_source ? 0 : arrival_at(ctx->getPipSrcWire(it->second.pip)) + step_delay(ctx, it->second.pip);
-        arrival[w] = d;
+    auto arrival_at = [&](WireId w) -> delay_t {
+        std::vector<WireId> to_fill;
+        delay_t d = 0;
+        WireId cursor = w;
+        while (true) {
+            auto known = arrival.find(cursor);
+            const bool arrival_is_known = known != arrival.end();
+            if (arrival_is_known) {
+                d = known->second;
+                break;
+            }
+            auto it = net->wires.find(cursor);
+            const bool is_the_source = it == net->wires.end() || it->second.pip == PipId();
+            if (is_the_source) {
+                arrival[cursor] = 0;
+                break;
+            }
+            to_fill.push_back(cursor);
+            cursor = ctx->getPipSrcWire(it->second.pip);
+        }
+        for (auto it = to_fill.rbegin(); it != to_fill.rend(); ++it) {
+            d += step_delay(ctx, net->wires.at(*it).pip);
+            arrival[*it] = d;
+        }
         return d;
     };
     const delay_t target = arrival_at(branch) + branch_delay + extra_delay;
