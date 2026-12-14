@@ -294,7 +294,8 @@ struct XilinxImpl : HimbaechelAPI
     {
         IdString net;
         std::pair<IdString, IdString> from, to; // cell, port
-        delay_t launch_clock, capture_clock, clock_to_out, route, hold, slack;
+        delay_t launch_clock, capture_clock, clock_to_out, route, hold, slack; // route: the path's routes and cells
+        int levels;                                                            // combinational cells on the path
         bool crosses_regions;
     };
     std::vector<RegisterArcHold> register_arc_holds(delay_t crossing_margin) const;
@@ -411,6 +412,7 @@ struct XilinxImpl : HimbaechelAPI
     int ct_spine_x = -1;
     float ct_centre_y = 0;
     std::vector<int> ct_region_rows; // the centre (HROW) row of each clock region row
+    dict<int, int> ct_spine_x_of_row; // the HROW column of each of those rows
     pool<IdString> ct_bufg_bel_types;
     void init_clock_tree();
     bool bram_place_measured() const;

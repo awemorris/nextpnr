@@ -17,19 +17,32 @@ gave the same clock tree to within 3 ps.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 
 ap = argparse.ArgumentParser()
 ap.add_argument("out")
 ap.add_argument("--yosys", default=shutil.which("yosys") or "yosys")
 a = ap.parse_args()
 top_json = os.path.join(a.out, "top.json")
+
+
+def script_path(path):
+    """A path for Yosys's -p script, where a space, ';' or a quote would be read as script syntax: refuse those."""
+    if not re.fullmatch(r"[A-Za-z0-9_./+-]+", path):
+        sys.exit("to_nextpnr.py: '%s' has characters a Yosys script would read as syntax; use a plainer path" % path)
+    return path
+
+
 share = subprocess.run([a.yosys + "-config", "--datdir"], capture_output=True, text=True).stdout.strip() \
     if shutil.which(a.yosys + "-config") else os.path.join(os.path.dirname(a.yosys), "share")
-lib = " ".join("read_verilog -lib %s;" % os.path.join(share, "xilinx", f) for f in ("cells_sim.v", "cells_xtra.v"))
+lib = " ".join("read_verilog -lib %s;" % script_path(os.path.join(share, "xilinx", f))
+               for f in ("cells_sim.v", "cells_xtra.v"))
+# no shell: the arguments go to Yosys as they are; only the -p script needs plain paths
 subprocess.run([a.yosys, "-q", "-p", "%s read_verilog %s; hierarchy -top top; write_json -selected %s"
-                % (lib, os.path.join(a.out, "top.v"), top_json)], check=True)
+                % (lib, script_path(os.path.join(a.out, "top.v")), script_path(top_json))], check=True)
 d = json.load(open(top_json))
 cells = d["modules"]["top"]["cells"]
 n = 0

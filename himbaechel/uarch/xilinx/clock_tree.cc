@@ -93,6 +93,7 @@ void XilinxImpl::init_clock_tree()
         if (is_hrow) {
             ct_region_rows.push_back(y);
             ct_spine_x = x;
+            ct_spine_x_of_row[y] = x; // a multi-SLR die need not have one spine column for all its rows
         }
         if (is_bufg)
             bufg_rows.push_back(y);
@@ -160,7 +161,9 @@ int XilinxImpl::clock_region_of(BelId bel) const
         if (nearer)
             row_index = i;
     }
-    const bool right_of_spine = x > ct_spine_x;
+    const auto row_spine = ct_spine_x_of_row.find(ct_region_rows.at(row_index));
+    const int spine_x = row_spine != ct_spine_x_of_row.end() ? row_spine->second : ct_spine_x;
+    const bool right_of_spine = x > spine_x;
     return 2 * row_index + (right_of_spine ? 1 : 0);
 }
 

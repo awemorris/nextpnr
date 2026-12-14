@@ -80,3 +80,21 @@ TEST_F(XilinxClockRegionTest, the_xc7a50t_has_measured_rates)
 
 // Its second block RAM placement is not measured: bram-place keeps gating itself off there.
 TEST_F(XilinxClockRegionTest, bram_place_stays_gated_on_the_xc7a50t) { EXPECT_FALSE(xil->bram_place_measured()); }
+
+// The region margin hold-fix keeps: 0.5 ns unless given; a negative one is refused, not taken as "off".
+TEST_F(XilinxClockRegionTest, the_region_margin_defaults_to_half_a_nanosecond)
+{
+    EXPECT_DOUBLE_EQ(xil->hold_region_margin_ns(), 0.5);
+}
+
+TEST_F(XilinxClockRegionTest, a_negative_region_margin_is_an_error)
+{
+    ctx->args.options.insert(std::make_pair("hold-region-margin", po::variable_value(-0.1, false)));
+    EXPECT_THROW(xil->hold_region_margin_ns(), log_execution_error_exception);
+}
+
+// No register path on an empty design.
+TEST_F(XilinxClockRegionTest, an_empty_design_has_no_register_paths)
+{
+    EXPECT_TRUE(xil->register_arc_holds(ctx->getDelayFromNS(0.5)).empty());
+}
