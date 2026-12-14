@@ -958,8 +958,8 @@ static CellInfo *create_ramb36e1(Context *ctx, const char *name, int write_width
     }
     for (int i = 0; i < 8; i++)
         ci->addInput(ctx->idf("WEBWE[%d]", i));
-    for (auto p : {"CLKARDCLK", "CLKBWRCLK", "ENARDEN", "ENBWREN", "REGCEAREGCE", "REGCEB", "RSTRAMARSTRAM",
-                   "RSTRAMB", "RSTREGARSTREG", "RSTREGB"})
+    for (auto p : {"CLKARDCLK", "CLKBWRCLK", "ENARDEN", "ENBWREN", "REGCEAREGCE", "REGCEB", "RSTRAMARSTRAM", "RSTRAMB",
+                   "RSTREGARSTREG", "RSTREGB"})
         ci->addInput(ctx->id(p));
     ci->params[ctx->id("RAM_MODE")] = Property("TDP");
     ci->params[id_WRITE_WIDTH_A] = Property(write_width_a);
@@ -1157,6 +1157,124 @@ TEST_F(XilinxPackTest, open_carry_inputs_are_tied_low)
     EXPECT_TRUE(reads_ground(packed, "S0"));
     EXPECT_FALSE(reads_ground(packed, "S1"));
     EXPECT_TRUE(reads_ground("m$PACKED_CARRY4$", "DI0"));
+}
+
+// Two chained CARRY4s, as a netlist instantiates them: c0's CO[3] drives c1's CI.
+static void make_carry4_chain(Context *ctx, XC7Packer &p, int length = 2)
+{
+    auto connect = [&](CellInfo *ci, const std::string &port, const std::string &net) {
+        IdString name = ctx->id(net);
+        ci->connectPort(ctx->id(port), ctx->nets.count(name) ? ctx->nets.at(name).get() : ctx->createNet(name));
+    };
+    for (int c = 0; c < length; c++) {
+        CellInfo *c4 = p.create_cell(id_CARRY4, ctx->idf("c%d", c));
+        connect(c4, c == 0 ? "CYINIT" : "CI", c == 0 ? "cin" : stringf("co%d", c - 1));
+        for (int i = 0; i < 4; i++) {
+            connect(c4, stringf("S[%d]", i), stringf("s%d", 4 * c + i));
+            connect(c4, stringf("DI[%d]", i), stringf("di%d", 4 * c + i));
+            connect(c4, stringf("O[%d]", i), stringf("o%d", 4 * c + i));
+        }
+        if (c + 1 < length)
+            connect(c4, "CO[3]", stringf("co%d", c));
+    }
+}
+
+// A CARRY4 and the next one up, the two sites a chain of two takes
+static std::pair<BelId, BelId> two_chained_carry4_bels(Context *ctx)
+{
+    for (auto bel : ctx->getBels()) {
+        if (ctx->getBelType(bel) != id_CARRY4)
+            continue;
+        Loc next = ctx->getBelLocation(bel);
+        next.y -= 1;
+        BelId above = ctx->getBelByLocation(next);
+        if (above != BelId() && ctx->getBelType(above) == id_CARRY4)
+            return std::make_pair(bel, above);
+    }
+    return std::make_pair(BelId(), BelId());
+}
+
+// pack_carries() splits a CARRY4 and packs it again: a BEL on either CARRY4 of
+// a chain places the chain's root, and a CARRY4 with a BEL keeps its name, so
+// that check_user_bels() finds it after placement.
+TEST_F(XilinxPackTest, carry4_bel_places_its_chain)
+{
+    auto bels = two_chained_carry4_bels(ctx);
+    ASSERT_NE(bels.first, BelId());
+    XC7Packer p(ctx, xil);
+    make_carry4_chain(ctx, p);
+    ctx->cells.at(ctx->id("c1"))->attrs[id_BEL] = ctx->getBelName(bels.second).str(ctx);
+    xil->resolve_user_bels();
+    p.pack_constants();
+    p.pack_carries();
+    ASSERT_EQ(ctx->cells.count(ctx->id("c1")), 1u);
+    const CellInfo *c1 = ctx->cells.at(ctx->id("c1")).get();
+    EXPECT_EQ(c1->type, id_CARRY4);
+    EXPECT_EQ(c1->attrs.count(id_BEL), 0u);
+    EXPECT_EQ(xil->user_bels.count(c1->name), 1u);
+    // c0 had no BEL, so it is the packer's own CARRY4 again, at the chain's root
+    ASSERT_NE(c1->cluster, ClusterId());
+    const CellInfo *root = ctx->cells.at(c1->cluster).get();
+    EXPECT_NE(root, c1);
+    EXPECT_EQ(root->attrs.at(id_BEL).as_string(), ctx->getBelName(bels.first).str(ctx));
+    // c1's offset from the root, as the placer applies it, lands on c1's own BEL
+    EXPECT_EQ(c1->constr_x, 0);
+    EXPECT_TRUE(c1->constr_abs_z);
+    Loc c1_loc = ctx->getBelLocation(bels.first);
+    c1_loc.y += c1->constr_y;
+    c1_loc.z = c1->constr_z;
+    EXPECT_EQ(ctx->getBelByLocation(c1_loc), bels.second);
+}
+
+// BELs on two CARRY4s of one chain that do not put them one after the other
+// cannot both hold: that is an error, not a chain placed by either.
+TEST_F(XilinxPackTest, carry4_bels_that_break_their_chain_are_an_error)
+{
+    auto bels = two_chained_carry4_bels(ctx);
+    ASSERT_NE(bels.first, BelId());
+    XC7Packer p(ctx, xil);
+    make_carry4_chain(ctx, p);
+    ctx->cells.at(ctx->id("c0"))->attrs[id_BEL] = ctx->getBelName(bels.first).str(ctx);
+    ctx->cells.at(ctx->id("c1"))->attrs[id_BEL] = ctx->getBelName(bels.first).str(ctx);
+    xil->resolve_user_bels();
+    p.pack_constants();
+    EXPECT_THROW(p.pack_carries(), log_execution_error_exception);
+}
+
+// A BEL whose chain start exists can still leave a CARRY4 in the middle of the
+// chain on a row with no CARRY4 (a clock-region row): that is an error, not a
+// chain the placer skips.
+TEST_F(XilinxPackTest, carry4_bel_whose_chain_crosses_a_row_without_carry4_is_an_error)
+{
+    const int length = 26;
+    // c25's offset from the root is 26 rows: one row per CARRY4, plus one skipped after 25
+    const int last_offset = (length - 1) + (length - 1) / 25;
+    BelId last_bel;
+    for (auto bel : ctx->getBels()) {
+        if (ctx->getBelType(bel) != id_CARRY4)
+            continue;
+        Loc root = ctx->getBelLocation(bel);
+        root.y += last_offset;
+        if (ctx->getBelByLocation(root) == BelId())
+            continue;
+        bool hole = false;
+        for (int c = 1; c < length - 1; c++) {
+            Loc loc = ctx->getBelLocation(bel);
+            loc.y += last_offset - (c + c / 25);
+            hole |= ctx->getBelByLocation(loc) == BelId();
+        }
+        if (hole) {
+            last_bel = bel;
+            break;
+        }
+    }
+    ASSERT_NE(last_bel, BelId());
+    XC7Packer p(ctx, xil);
+    make_carry4_chain(ctx, p, length);
+    ctx->cells.at(ctx->idf("c%d", length - 1))->attrs[id_BEL] = ctx->getBelName(last_bel).str(ctx);
+    xil->resolve_user_bels();
+    p.pack_constants();
+    EXPECT_THROW(p.pack_carries(), log_execution_error_exception);
 }
 
 // ---------------------------------------------------------------------------
