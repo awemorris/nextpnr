@@ -139,6 +139,64 @@ void XilinxPacker::split_carry4s()
     flush_cells();
 }
 
+// A reference placement (-o preplaced, applied before packing) names the netlist's CARRY4s, which
+// split_carry4s() takes apart: what is left of each is the X_CARRY_REF of its MUXCYs, the LUT bel of
+// that stage.  The chain the packer builds is a new cluster whose root no reference names, so the
+// placer would place the chain freely and refuse every pinned LUT of it.  Here the root takes the
+// place the reference gives the chain: each built CARRY4 whose first MUXCY was stage A of a
+// referenced CARRY4 says where the root must be (its own place less its offset in the chain), and
+// when they all agree the root gets that bel.  When they do not (the packer started the chain at
+// another stage than the other tool's CARRY4s, say), the chain is left to the placer, as before.
+void XC7Packer::place_chain_by_reference(const std::vector<CellInfo *> &carry4s,
+                                         const std::vector<CellInfo *> &first_muxcys, int &placed, int &disagree)
+{
+    CellInfo *root = carry4s.front();
+    const bool root_is_placed_already = root->attrs.count(id_BEL) != 0;
+    if (root_is_placed_already)
+        return;
+    BelId root_bel;
+    bool refs_agree = true;
+    for (size_t k = 0; k < carry4s.size() && refs_agree; k++) {
+        auto ref = first_muxcys.at(k)->attrs.find(ctx->id("X_CARRY_REF"));
+        const bool carry4_has_a_reference = ref != first_muxcys.at(k)->attrs.end();
+        if (!carry4_has_a_reference)
+            continue;
+        const std::string lut = ref->second.as_string();
+        const bool reference_is_stage_a = lut.size() > 6 && lut.compare(lut.size() - 6, 6, ".A6LUT") == 0;
+        BelId lut_bel = reference_is_stage_a ? ctx->getBelByNameStr(lut) : BelId();
+        if (lut_bel == BelId()) {
+            refs_agree = false;
+            break;
+        }
+        // the A6LUT's z gives the slice: the second slice's bels are four stages (64 positions) up
+        Loc loc = ctx->getBelLocation(lut_bel);
+        const int slice = (loc.z >> 4) >= 4 ? (4 << 4) : 0;
+        loc.z = BEL_CARRY4 + slice;
+        // With a reference placement the placer puts CARRY4 k of a chain on the k-th row above the root
+        // that has a CARRY4 (getClusterPlacement), not at its constr_y, which only guesses where the
+        // rows without one fall: so the root is k such rows below this one.
+        BelId wanted = ctx->getBelByLocation(loc);
+        for (size_t step = 0; step < k && wanted != BelId(); step++) {
+            wanted = BelId();
+            for (int tries = 0; tries < 4 && wanted == BelId(); tries++) {
+                loc.y++;
+                wanted = ctx->getBelByLocation(loc);
+            }
+        }
+        refs_agree = wanted != BelId() && (root_bel == BelId() || wanted == root_bel);
+        root_bel = wanted;
+    }
+    if (!refs_agree) {
+        ++disagree;
+        return;
+    }
+    const bool no_carry4_of_the_chain_has_a_reference = root_bel == BelId();
+    if (no_carry4_of_the_chain_has_a_reference)
+        return;
+    root->attrs[id_BEL] = ctx->getBelName(root_bel).str(ctx);
+    ++placed;
+}
+
 void XC7Packer::pack_carries()
 {
     log_info("Packing carries..\n");
@@ -303,15 +361,20 @@ void XC7Packer::pack_carries()
     const bool cyinit_const = opt_on("carry-cyinit-const") ||
                               (opt_on("preplaced-share") && !ctx->args.options.count("carry-cyinit-const"));
     int cyinit_consts = 0, ref_elsewhere = 0;
+    int chains_placed_by_ref = 0, chains_ref_disagrees = 0;
     int di_shared = 0, di_repeated = 0;
 
     for (auto &grp : groups) {
         std::vector<CellInfo *> carry4s;
+        // the MUXCY in position 0 of each CARRY4 built, for the reference placement below
+        std::vector<CellInfo *> first_muxcys;
         for (int i = 0; i < int(grp.muxcys.size()); i++) {
             int z = i % 4;
             CellInfo *muxcy = grp.muxcys.at(i), *xorcy = grp.xorcys.at(i);
-            if (z == 0)
+            if (z == 0) {
                 carry4s.push_back(create_cell(id_CARRY4, ctx->idf("%s$PACKED_CARRY4$", muxcy->name.c_str(ctx))));
+                first_muxcys.push_back(muxcy);
+            }
             CellInfo *c4 = carry4s.back();
             CellInfo *root = carry4s.front();
             if (i == 0) {
@@ -659,12 +722,17 @@ void XC7Packer::pack_carries()
                 di_lut->constr_z = (z << 4 | BEL_5LUT);
             }
         }
+        place_chain_by_reference(carry4s, first_muxcys, chains_placed_by_ref, chains_ref_disagrees);
     }
     flush_cells();
     if (moved > 0)
         log_info("   Moved %d shared LUTs driving carry S inputs into the carry site.\n", moved);
     if (duplicated > 0)
         log_info("   Duplicated %d shared LUTs driving carry S inputs.\n", duplicated);
+    if (chains_placed_by_ref + chains_ref_disagrees > 0)
+        log_info("   %d carry chains placed where the reference placement has them; %d left to the placer, the "
+                 "reference has their CARRY4s in no one chain's places.\n",
+                 chains_placed_by_ref, chains_ref_disagrees);
     if (ref_elsewhere)
         log_info("   %d shared S LUTs left to the carry position the reference placement gives them.\n", ref_elsewhere);
     if (cyinit_consts)

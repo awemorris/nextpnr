@@ -17,6 +17,7 @@
  *
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <set>
@@ -788,6 +789,103 @@ static int di_lut_count(Context *ctx)
         if (cell.second->name.str(ctx).find("$DI[") != std::string::npos)
             n++;
     return n;
+}
+
+// Two CARRY4s chained (b's CI from a's CO[3]), each with a reference BEL as -o preplaced leaves it before
+// packing; the packed chain's root takes the place the reference gives the chain.
+static CellInfo *chained_carry4s_at(Context *ctx, BelId a_bel, BelId b_bel)
+{
+    NetInfo *gnd = ctx->nets.at(ctx->id("$PACKER_GND_NET")).get();
+    NetInfo *di[4] = {gnd, gnd, gnd, gnd};
+    CellInfo *a = create_carry4(ctx, "a", di, gnd);
+    CellInfo *b = create_carry4(ctx, "b", di, nullptr);
+    NetInfo *link = ctx->createNet(ctx->id("a_co3"));
+    a->connectPort(ctx->id("CO[3]"), link);
+    b->connectPort(id_CI, link);
+    a->attrs[id_BEL] = ctx->getBelName(a_bel).str(ctx);
+    b->attrs[id_BEL] = ctx->getBelName(b_bel).str(ctx);
+    return a;
+}
+
+// The CARRY4 rows of one column, bottom (largest y) first, and the column itself
+static std::vector<BelId> carry4_column(Context *ctx, int &x)
+{
+    std::vector<BelId> column;
+    for (BelId bel : ctx->getBels()) {
+        if (ctx->getBelType(bel) != id_CARRY4)
+            continue;
+        Loc l = ctx->getBelLocation(bel);
+        if (l.z != BEL_CARRY4)
+            continue;
+        if (column.empty())
+            x = l.x;
+        if (l.x == x)
+            column.push_back(bel);
+    }
+    std::sort(column.begin(), column.end(),
+              [&](BelId p, BelId q) { return ctx->getBelLocation(p).y > ctx->getBelLocation(q).y; });
+    return column;
+}
+
+static std::string root_bel_after_packing(Context *ctx, XC7Packer &p)
+{
+    p.pack_carries();
+    for (auto &cell : ctx->cells) {
+        CellInfo *ci = cell.second.get();
+        const bool is_the_root = ci->type == id_CARRY4 && ci->cluster == ci->name;
+        if (is_the_root)
+            return ci->attrs.count(id_BEL) ? ci->attrs.at(id_BEL).as_string() : std::string("-");
+    }
+    return "no root";
+}
+
+TEST_F(XilinxPackTest, carry_chain_root_takes_the_reference_place_of_its_first_carry4)
+{
+    XC7Packer p(ctx, xil);
+    p.pack_constants();
+    int x = -1;
+    std::vector<BelId> column = carry4_column(ctx, x);
+    ASSERT_GE(column.size(), 2u);
+    // two neighbouring rows
+    size_t i = 0;
+    while (i + 1 < column.size() && ctx->getBelLocation(column[i]).y - ctx->getBelLocation(column[i + 1]).y != 1)
+        i++;
+    ASSERT_LT(i + 1, column.size());
+    chained_carry4s_at(ctx, column[i], column[i + 1]);
+    EXPECT_EQ(root_bel_after_packing(ctx, p), ctx->getBelName(column[i]).str(ctx));
+}
+
+TEST_F(XilinxPackTest, carry_chain_reference_across_a_row_without_a_carry4_places_the_root)
+{
+    XC7Packer p(ctx, xil);
+    p.pack_constants();
+    int x = -1;
+    std::vector<BelId> column = carry4_column(ctx, x);
+    // two CARRY4 rows of the column with a row between them that has none (a clock region's middle row)
+    size_t i = 0;
+    while (i + 1 < column.size() && ctx->getBelLocation(column[i]).y - ctx->getBelLocation(column[i + 1]).y == 1)
+        i++;
+    ASSERT_LT(i + 1, column.size()) << "no gap in the CARRY4 column";
+    chained_carry4s_at(ctx, column[i], column[i + 1]);
+    // the packer's own offset for the second CARRY4 is one row, but with a reference the placer takes the
+    // next row that has a CARRY4, so the reference still agrees on the root
+    EXPECT_EQ(root_bel_after_packing(ctx, p), ctx->getBelName(column[i]).str(ctx));
+}
+
+TEST_F(XilinxPackTest, carry_chain_reference_that_disagrees_leaves_the_chain_to_the_placer)
+{
+    XC7Packer p(ctx, xil);
+    p.pack_constants();
+    int x = -1;
+    std::vector<BelId> column = carry4_column(ctx, x);
+    ASSERT_GE(column.size(), 3u);
+    // the second CARRY4 two rows up: no one root puts both where the reference has them
+    size_t i = 0;
+    while (i + 2 < column.size() && ctx->getBelLocation(column[i]).y - ctx->getBelLocation(column[i + 2]).y != 2)
+        i++;
+    ASSERT_LT(i + 2, column.size());
+    chained_carry4s_at(ctx, column[i], column[i + 2]);
+    EXPECT_EQ(root_bel_after_packing(ctx, p), "-");
 }
 
 TEST_F(XilinxPackTest, carry_di_from_fabric_takes_the_bypass_pin)

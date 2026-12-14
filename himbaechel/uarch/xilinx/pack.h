@@ -184,6 +184,8 @@ struct XC7Packer : public XilinxPacker
     bool has_illegal_fanout(NetInfo *carry);
     bool carry_co_out = false; // -o carry-co-out (on with preplaced-share)
     void pack_carries();
+    void place_chain_by_reference(const std::vector<CellInfo *> &carry4s, const std::vector<CellInfo *> &first_muxcys,
+                                  int &placed, int &disagree);
 
     // IO
     CellInfo *insert_ibuf(IdString name, IdString type, NetInfo *i, NetInfo *o);
