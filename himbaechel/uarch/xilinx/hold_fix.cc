@@ -26,6 +26,7 @@
  *  of passes, 8 by default).
  */
 
+#include <fstream>
 #include <functional>
 #include <queue>
 
@@ -57,6 +58,13 @@ constexpr int PLACE_SEARCH_RADIUS = 32;
 // most this much more than the deficit.  Override with
 // --xilinx-hold-detour-max <ns>.
 constexpr double DEFAULT_DETOUR_MAX_NS = 0.5;
+// The hold an arc between two clock regions must have over the analyser's sum (register_arc_holds).  From
+// tools/clock_skew (register-to-register arcs routed by both tools from one placement): Vivado's fast-corner hold
+// slack is about 0.3 x nextpnr's + 120 ps in one region (nextpnr's near-slow delays leave an arc it passes that
+// much in hand, more than the fit's 1% tail); between two regions Vivado takes a further 210-270 ps (flip-flops) or
+// 245-320 ps (block RAMs) on the xc7vx485t and the xc7a50t.  (skew - 120 ps) / 0.3 is 0.27-0.66 ns of nextpnr's
+// slack; 0.5 ns is the middle.  Override with -o hold-region-margin=<ns>, 0 to leave it out.
+constexpr double DEFAULT_REGION_CROSSING_NS = 0.5;
 // Tiles of slack around the branch..sink box the detour search may roam.
 constexpr int DETOUR_BBOX_MARGIN = 8;
 } // namespace
@@ -475,6 +483,90 @@ void XilinxImpl::report_hold_left()
         log_nonfatal_error("Hold-fix: %zu hold violation(s) remain%s.\n", left.size(), worst.c_str());
 }
 
+// Hold on the arcs from one register straight into another, on one global clock, each judged with the analyser's
+// sum (launch clock + clock-to-out + route - capture clock - hold) and, when the two clock pins are in different
+// clock regions, a margin on top.  Vivado times a path with on-chip variation on the clock paths below the point
+// where they part, which its common path pessimism removal cannot take back: in one clock region they part at the
+// leaf and the term is nil, but between two regions they part at the spine or the HROW.  On the xc7a50t that cost
+// a path 270 ps of hold in the fast corner (and of setup: 110 ps in the slow one; tools/clock_skew), which one
+// delay per pin cannot express and the common analyser, which carries one arrival per port, has no place for.
+// nextpnr passed such paths that Vivado failed: block RAM inputs on litex-ddr-arty-s7 (#333).
+std::vector<XilinxImpl::RegisterArcHold> XilinxImpl::register_arc_holds(delay_t crossing_margin) const
+{
+    std::vector<RegisterArcHold> arcs;
+    if (!ct_geometry)
+        return arcs;
+    for (auto &net_entry : ctx->nets) {
+        const NetInfo *net = net_entry.second.get();
+        CellInfo *drv = net->driver.cell;
+        const bool undriven_or_unplaced = drv == nullptr || drv->bel == BelId();
+        if (undriven_or_unplaced)
+            continue;
+        int drv_clocks = 0;
+        const bool driver_is_a_register =
+                ctx->getPortTimingClass(drv, net->driver.port, drv_clocks) == TMG_REGISTER_OUTPUT && drv_clocks > 0;
+        if (!driver_is_a_register)
+            continue;
+        const TimingClockingInfo launch = ctx->getPortClockingInfo(drv, net->driver.port, 0);
+        const NetInfo *launch_clock = drv->getPort(launch.clock_port);
+        const bool launch_clock_is_global = launch_clock != nullptr && launch_clock->driver.cell != nullptr &&
+                                            is_global_clock_bel(launch_clock->driver.cell->bel);
+        if (!launch_clock_is_global)
+            continue;
+        const delay_t launch_delay =
+                ctx->getNetinfoRouteDelayQuad(launch_clock, PortRef{drv, launch.clock_port}).minDelay();
+        const int launch_region = clock_region_of(drv->bel);
+        for (auto &usr : net->users) {
+            CellInfo *snk = usr.cell;
+            if (snk == nullptr || snk->bel == BelId())
+                continue;
+            int snk_clocks = 0;
+            const bool sink_is_a_register =
+                    ctx->getPortTimingClass(snk, usr.port, snk_clocks) == TMG_REGISTER_INPUT && snk_clocks > 0;
+            if (!sink_is_a_register)
+                continue;
+            const TimingClockingInfo capture = ctx->getPortClockingInfo(snk, usr.port, 0);
+            const bool same_clock_net = snk->getPort(capture.clock_port) == launch_clock;
+            if (!same_clock_net)
+                continue;
+            RegisterArcHold a;
+            a.net = net->name;
+            a.from = std::make_pair(drv->name, net->driver.port);
+            a.to = std::make_pair(snk->name, usr.port);
+            a.launch_clock = launch_delay;
+            a.capture_clock = ctx->getNetinfoRouteDelayQuad(launch_clock, PortRef{snk, capture.clock_port}).maxDelay();
+            a.clock_to_out = launch.clockToQ.minDelay();
+            a.route = ctx->getNetinfoRouteDelayQuad(net, usr).minDelay();
+            a.hold = capture.hold.maxDelay();
+            a.crosses_regions = launch_region != clock_region_of(snk->bel);
+            a.slack = a.launch_clock + a.clock_to_out + a.route - a.capture_clock - a.hold -
+                      (a.crosses_regions ? crossing_margin : 0);
+            arcs.push_back(a);
+        }
+    }
+    return arcs;
+}
+
+double XilinxImpl::hold_region_margin_ns() const
+{
+    const auto &options = ctx->args.options;
+    return options.count("hold-region-margin") ? options.at("hold-region-margin").as<double>()
+                                               : DEFAULT_REGION_CROSSING_NS;
+}
+
+void XilinxImpl::dump_register_arc_holds(const std::string &path, delay_t crossing_margin) const
+{
+    std::ofstream out(path);
+    if (!out)
+        log_error("hold-dump: cannot write '%s'\n", path.c_str());
+    out << "from\tto\tlaunch_clock\tcapture_clock\tclock_to_out\troute\thold\tcrosses_regions\tslack\n";
+    for (const auto &a : register_arc_holds(crossing_margin))
+        out << a.from.first.str(ctx) << "/" << a.from.second.str(ctx) << "\t" << a.to.first.str(ctx) << "/"
+            << a.to.second.str(ctx) << "\t" << a.launch_clock << "\t" << a.capture_clock << "\t" << a.clock_to_out
+            << "\t" << a.route << "\t" << a.hold << "\t" << (a.crosses_regions ? 1 : 0) << "\t" << a.slack << "\n";
+    log_info("hold-dump: register-to-register arcs written to %s\n", path.c_str());
+}
+
 void XilinxImpl::fixup_hold()
 {
     const ArchArgs &args = ctx->args;
@@ -497,6 +589,8 @@ void XilinxImpl::fixup_hold()
         detour_max_ns = args.options["hold-detour-max"].as<double>();
     delay_t detour_max = ctx->getDelayFromNS(detour_max_ns);
     delay_t detour_margin = ctx->getDelayFromNS(0.02); // clear the deficit, don't just meet it
+    const double crossing_ns = hold_region_margin_ns();
+    const delay_t crossing_margin = ctx->getDelayFromNS(crossing_ns);
 
     if (getenv("HOLDFIX_PROBE")) {
         // Does device wire iteration itself crash here, before any 2nd router2?
@@ -601,11 +695,21 @@ void XilinxImpl::fixup_hold()
     int total_buffers = 0, total_detours = 0, total_placed = 0;
     for (int pass = 0; pass < max_passes; pass++) {
         const auto &violations = ctx->timing_result.min_delay_violations;
-        if (violations.empty()) {
+        // the arcs between clock regions short of the margin; the analyser's own violations are among them where
+        // the margin is nil, and the target of a wire keeps the largest deficit
+        std::vector<RegisterArcHold> crossing;
+        if (crossing_margin > 0)
+            for (const auto &a : register_arc_holds(crossing_margin))
+                if (a.crosses_regions && a.slack < 0)
+                    crossing.push_back(a);
+        if (violations.empty() && crossing.empty()) {
             if (pass == 0)
                 log_info("Hold-fix: no hold violations to fix.\n");
             break;
         }
+        if (!crossing.empty())
+            log_info("Hold-fix pass %d: %zu arc(s) between clock regions with under %.3f ns of hold slack.\n", pass,
+                     crossing.size(), crossing_ns);
 
         // Collect the unique violating sinks this pass, with the extra delay
         // each needs.  For a min-delay violation the sum of the path segment
@@ -614,6 +718,10 @@ void XilinxImpl::fixup_hold()
         {
             IdString net, sink_cell, sink_port;
             delay_t extra;
+            // only the region margin asks for it (nextpnr's own analysis passes the arc): a routing detour or
+            // nothing, never a buffer and the repair route it needs, which can cost a dense design more setup than
+            // the margin is worth
+            bool margin_only = false;
         };
         std::vector<Target> targets;
         dict<std::string, size_t> target_of_key; // the target that fixes each wire
@@ -661,6 +769,47 @@ void XilinxImpl::fixup_hold()
             target_of_key[key] = targets.size();
             targets.push_back({last_routing->net, last_routing->to.first, last_routing->to.second, extra});
         }
+        // a margin detour only where the sink's setup slack takes the extra delay with room to spare
+        TimingAnalyser setup_tmg(ctx);
+        if (!crossing.empty()) {
+            setup_tmg.setup_only = true;
+            setup_tmg.with_clock_skew = ct_enabled;
+            setup_tmg.setup();
+        }
+        const delay_t setup_guard = ctx->getDelayFromNS(0.1);
+        int margin_short_of_setup = 0;
+        for (const auto &a : crossing) {
+            const delay_t extra = -a.slack + detour_margin;
+            const delay_t setup_slack = setup_tmg.get_setup_slack(CellPortKey(a.to.first, a.to.second));
+            const bool setup_cannot_take_it = setup_slack < extra + setup_guard;
+            if (setup_cannot_take_it) {
+                margin_short_of_setup++;
+                continue;
+            }
+            std::string key = a.to.first.str(ctx) + "/" + a.to.second.str(ctx);
+            auto cit = ctx->cells.find(a.to.first);
+            auto nit = ctx->nets.find(a.net);
+            const bool sink_is_on_the_net = cit != ctx->cells.end() && nit != ctx->nets.end() &&
+                                            cit->second->getPort(a.to.second) == nit->second.get();
+            if (sink_is_on_the_net) {
+                const std::vector<WireId> chain =
+                        sink_chain(nit->second.get(), PortRef{cit->second.get(), a.to.second});
+                if (!chain.empty())
+                    key = ctx->nameOfWire(chain.back());
+            }
+            auto existing = target_of_key.find(key);
+            if (existing != target_of_key.end()) {
+                Target &first = targets.at(existing->second);
+                first.extra = std::max(first.extra, extra);
+                continue;
+            }
+            target_of_key[key] = targets.size();
+            targets.push_back({a.net, a.to.first, a.to.second, extra, true});
+        }
+        if (margin_short_of_setup > 0)
+            log_info("Hold-fix pass %d: %d arc(s) between clock regions left as they are: their setup slack would not "
+                     "take the margin.\n",
+                     pass, margin_short_of_setup);
         if (targets.empty())
             break;
 
@@ -692,6 +841,8 @@ void XilinxImpl::fixup_hold()
                     continue;
                 }
             }
+            if (t.margin_only)
+                continue;
             ft.push_back(t);
         }
 
@@ -1052,6 +1203,16 @@ void XilinxImpl::fixup_hold()
             break;
     }
 
+    if (crossing_margin > 0) {
+        int short_crossings = 0;
+        for (const auto &a : register_arc_holds(crossing_margin))
+            if (a.crosses_regions && a.slack < 0)
+                short_crossings++;
+        if (short_crossings > 0)
+            log_info("Hold-fix: %d arc(s) between clock regions still under %.3f ns of hold slack (not an error: "
+                     "the margin is for Vivado's clock-path variation; -o hold-region-margin).\n",
+                     short_crossings, crossing_ns);
+    }
     bool anything_was_fixed = total_detours > 0 || total_placed > 0;
     if (anything_was_fixed) {
         log_info("Hold-fix: %d detour(s) + %d feedthrough buffer(s) total; %zu hold violation(s) remain.\n",
