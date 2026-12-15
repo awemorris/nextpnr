@@ -281,6 +281,9 @@ struct XilinxImpl : HimbaechelAPI
     IdString x_orig_port_ids[6];
     void fixup_hold();
     BelId place_hold_buffer(CellInfo *buf, Loc origin); // a bel for a hold-fix buffer near origin (tests call it directly)
+    // Lengthen the routing to one sink of a net by extra_delay, by at most max_overshoot more, with no cell (tests call
+    // it directly)
+    bool detour_hold_arc(NetInfo *net, const PortRef &sink, delay_t extra_delay, delay_t max_overshoot);
     // After hold-fix has changed the design: the hold violations left fail the run, or warn with --timing-allow-fail
     void report_hold_left();
     // Set by hold-fix when it clears the verdict of the timing report after routing: postRoute then judges the hold

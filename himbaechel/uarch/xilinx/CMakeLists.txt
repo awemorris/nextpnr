@@ -32,6 +32,7 @@ set(TEST_SOURCES
     tests/bel_bucket_test.cc
     tests/fasm_test.cc
     tests/hold_buffer_test.cc
+    tests/hold_detour_test.cc
     tests/hold_fix_test.cc
     tests/json_frontend_test.cc
     tests/pack_test.cc
