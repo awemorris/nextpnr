@@ -791,7 +791,8 @@ bool XilinxImpl::getClusterPlacement(ClusterId cluster, BelId root_bel,
             placement.clear();
             root_loc.z = root->constr_z + second;
             root_bel = ctx->getBelByLocation(root_loc);
-            if (root_bel == BelId() || !ctx->isValidBelForCellType(root->type, root_bel))
+            const bool root_has_no_carry_bel = root_bel == BelId() || !ctx->isValidBelForCellType(root->type, root_bel);
+            if (root_has_no_carry_bel)
                 return false;
             placement.emplace_back(root, root_bel);
             // The packer writes block k of a chain at row -(k + k/25): one row skipped every 25 blocks, a
@@ -802,9 +803,11 @@ bool XilinxImpl::getClusterPlacement(ClusterId cluster, BelId root_bel,
                 const int dy = -constr_y, k = dy - dy / 26;
                 while (int(row_of_block.size()) <= k) {
                     int y = row_of_block.back() - 1;
-                    for (int tries = 0; tries < 4 && y >= 0; tries++, y--)
-                        if (ctx->getBelByLocation(Loc(root_loc.x, y, root_loc.z)) != BelId())
+                    for (int tries = 0; tries < 4 && y >= 0; tries++, y--) {
+                        const bool row_has_a_carry = ctx->getBelByLocation(Loc(root_loc.x, y, root_loc.z)) != BelId();
+                        if (row_has_a_carry)
                             break;
+                    }
                     row_of_block.push_back(y);
                 }
                 return row_of_block.at(k);
@@ -813,12 +816,15 @@ bool XilinxImpl::getClusterPlacement(ClusterId cluster, BelId root_bel,
                 Loc loc;
                 loc.x = root_loc.x + child->constr_x;
                 loc.y = child->constr_y <= 0 ? row_for(child->constr_y) : root_loc.y + child->constr_y;
-                if (loc.y < 0)
+                const bool row_is_off_the_grid = loc.y < 0;
+                if (row_is_off_the_grid)
                     return false;
                 loc.z = child->constr_abs_z ? child->constr_z + second : root_loc.z + child->constr_z;
                 BelId bel = ctx->getBelByLocation(loc);
-                if (bel == BelId() || !ctx->isValidBelForCellType(child->type, bel)) {
-                    if (dbg)
+                const bool child_has_no_bel = bel == BelId() || !ctx->isValidBelForCellType(child->type, bel);
+                if (child_has_no_bel) {
+                    const bool explain = dbg;
+                    if (explain)
                         log_info("carry chain %s at %s: %s %s (offset %d,%d z %d%s) has no bel at %d,%d,%d%s\n",
                                  ctx->nameOf(root), ctx->nameOfBel(root_bel), child->type.c_str(ctx), ctx->nameOf(child),
                                  child->constr_x, child->constr_y, child->constr_z, child->constr_abs_z ? " abs" : "",
