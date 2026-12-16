@@ -1284,11 +1284,84 @@ static void carry_chains_in_both_slices(Context *ctx)
             std::make_pair(std::string("carry-both-slices"), po::variable_value(boost::any(std::string("1")), false)));
 }
 
+// A CARRY4 of the first or second slice whose next two rows down have (true) or have not (false) a CARRY4
+// in that slice
+static BelId carry4_with_rows_below(Context *ctx, bool second_slice, bool row1, bool row2)
+{
+    auto carry4_at = [&](Loc loc, int dy) {
+        BelId bel = ctx->getBelByLocation(Loc(loc.x, loc.y + dy, loc.z));
+        return bel != BelId() && ctx->getBelType(bel) == id_CARRY4;
+    };
+    for (auto bel : ctx->getBels()) {
+        if (ctx->getBelType(bel) != id_CARRY4)
+            continue;
+        Loc loc = ctx->getBelLocation(bel);
+        if ((loc.z >= 64) == second_slice && carry4_at(loc, 1) == row1 && carry4_at(loc, 2) == row2)
+            return bel;
+    }
+    return BelId();
+}
+
 static BelId bel_rows_below(Context *ctx, BelId bel, int rows)
 {
     Loc loc = ctx->getBelLocation(bel);
     loc.y += rows;
     return ctx->getBelByLocation(loc);
+}
+
+// With carry chains in both slices, a BEL in a tile's second slice places the
+// chain there: the root gets the second slice's CARRY4 below it.
+TEST_F(XilinxPackTest, carry4_bel_in_the_second_slice_places_its_chain_there)
+{
+    carry_chains_in_both_slices(ctx);
+    BelId bel = carry4_with_rows_below(ctx, true, true, true);
+    ASSERT_NE(bel, BelId());
+    XC7Packer p(ctx, xil);
+    make_carry4_chain(ctx, p);
+    ctx->cells.at(ctx->id("c1"))->attrs[id_BEL] = ctx->getBelName(bel).str(ctx);
+    xil->resolve_user_bels();
+    p.pack_constants();
+    p.pack_carries();
+    const CellInfo *c1 = ctx->cells.at(ctx->id("c1")).get();
+    ASSERT_NE(c1->cluster, ClusterId());
+    const CellInfo *root = ctx->cells.at(c1->cluster).get();
+    EXPECT_EQ(root->attrs.at(id_BEL).as_string(), ctx->getBelName(bel_rows_below(ctx, bel, 1)).str(ctx));
+}
+
+// With carry chains in both slices, the chain crosses a row without logic
+// (HCLK, BRKH) wherever it falls: a BEL just above such a row puts the root
+// below it, two rows down.
+TEST_F(XilinxPackTest, carry4_bel_above_a_row_without_logic_places_its_chain_across_it)
+{
+    carry_chains_in_both_slices(ctx);
+    BelId bel = carry4_with_rows_below(ctx, false, false, true);
+    ASSERT_NE(bel, BelId());
+    XC7Packer p(ctx, xil);
+    make_carry4_chain(ctx, p);
+    ctx->cells.at(ctx->id("c1"))->attrs[id_BEL] = ctx->getBelName(bel).str(ctx);
+    xil->resolve_user_bels();
+    p.pack_constants();
+    p.pack_carries();
+    const CellInfo *c1 = ctx->cells.at(ctx->id("c1")).get();
+    ASSERT_NE(c1->cluster, ClusterId());
+    const CellInfo *root = ctx->cells.at(c1->cluster).get();
+    EXPECT_EQ(root->attrs.at(id_BEL).as_string(), ctx->getBelName(bel_rows_below(ctx, bel, 2)).str(ctx));
+}
+
+// A carry chain does not cross a hard block (two or more rows without a
+// CARRY4: PCIe, the configuration centre, or the end of the column): a BEL
+// that would need it is an error, in both slices too.
+TEST_F(XilinxPackTest, carry4_bel_whose_chain_would_cross_a_hard_block_is_an_error)
+{
+    carry_chains_in_both_slices(ctx);
+    BelId bel = carry4_with_rows_below(ctx, false, false, false);
+    ASSERT_NE(bel, BelId());
+    XC7Packer p(ctx, xil);
+    make_carry4_chain(ctx, p);
+    ctx->cells.at(ctx->id("c1"))->attrs[id_BEL] = ctx->getBelName(bel).str(ctx);
+    xil->resolve_user_bels();
+    p.pack_constants();
+    EXPECT_THROW(p.pack_carries(), log_execution_error_exception);
 }
 
 // With carry chains in both slices, the placer puts block 1 of a chain on the

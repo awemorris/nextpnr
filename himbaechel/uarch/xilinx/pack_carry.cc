@@ -146,12 +146,35 @@ void XC7Packer::tie_open_carry_inputs()
 // A BEL on a CARRY4 of a chain places the whole chain: the placer binds a
 // cluster around its root, so the root gets the BEL that puts each placed
 // CARRY4 where its own BEL says, and the placed CARRY4s must agree on it.
+// With carry chains in both slices the placer puts the chain in its root's
+// slice and CARRY4 k on the k-th CARRY4 up the column from the root
+// (XilinxImpl::getClusterPlacement()): the root is found the same way, down
+// from the BEL; otherwise it is the first slice, at the fixed offsets.
 void XC7Packer::place_chain_by_carry4_bels(const std::vector<CellInfo *> &carry4s,
                                            const std::vector<std::pair<int, std::string>> &placed_carry4s)
 {
     const bool no_carry4_has_a_bel = placed_carry4s.empty();
     if (no_carry4_has_a_bel)
         return;
+    const bool chain_follows_the_carry4s = uarch->carry_chains_in_both_slices();
+    // The CARRY4 `blocks` CARRY4s up (or down) the column from `bel`, BelId() past the column's end
+    auto carry4_along = [&](BelId bel, int blocks, bool up) {
+        for (int i = 0; i < blocks && bel != BelId(); i++)
+            bel = uarch->carry4_next(bel, up);
+        return bel;
+    };
+    // The root's CARRY4 for CARRY4 `k` of the chain at `bel`
+    auto root_bel_below = [&](BelId bel, const CellInfo *c4, int k) {
+        Loc loc = ctx->getBelLocation(bel);
+        const bool along_the_carry4s = uarch->carry_chains_in_both_slices();
+        if (along_the_carry4s) {
+            loc.z = BEL_CARRY4 + ((loc.z >> 4) >= 4 ? (4 << 4) : 0);
+            return carry4_along(ctx->getBelByLocation(loc), k, false);
+        }
+        loc.y -= c4->constr_y;
+        loc.z = BEL_CARRY4;
+        return ctx->getBelByLocation(loc);
+    };
     CellInfo *root = carry4s.front();
     // The BEL as the design wrote it, for messages
     auto design_bel = [&](const CellInfo *c4, const std::string &bel) {
@@ -168,10 +191,12 @@ void XC7Packer::place_chain_by_carry4_bels(const std::vector<CellInfo *> &carry4
         if (!bel_exists)
             log_error("No Bel named '%s' located for this chip (processing BEL attribute on '%s')\n",
                       placed.second.c_str(), c4->name.c_str(ctx));
-        Loc loc = ctx->getBelLocation(bel);
-        loc.y -= c4->constr_y;
-        loc.z = BEL_CARRY4;
-        BelId wanted_root_bel = ctx->getBelByLocation(loc);
+        BelId wanted_root_bel = root_bel_below(bel, c4, placed.first);
+        const bool no_carry4s_below = chain_follows_the_carry4s && wanted_root_bel == BelId();
+        if (no_carry4s_below)
+            log_error("CARRY4 '%s' has BEL '%s', but the column has no %d CARRY4(s) below it, in its slice, for the "
+                      "start of its chain\n",
+                      c4->name.c_str(ctx), design_bel(c4, placed.second).c_str(), placed.first);
         const bool chain_fits_below_the_bel = wanted_root_bel != BelId();
         if (!chain_fits_below_the_bel)
             log_error("CARRY4 '%s' has BEL '%s', but there is no CARRY4 for the start of its chain %d row(s) "
@@ -187,10 +212,18 @@ void XC7Packer::place_chain_by_carry4_bels(const std::vector<CellInfo *> &carry4
         root_set_by = c4;
         root_set_by_bel = placed.second;
     }
-    // The chain's offsets are fixed, so every CARRY4 of it needs a CARRY4 site
-    // at its offset from the root; the placer cannot place the chain otherwise.
+    // Every CARRY4 of the chain needs a CARRY4 site where the placer will put
+    // it (at its fixed offset from the root, or the next CARRY4 up the column);
+    // the placer cannot place the chain otherwise.
     Loc root_loc = ctx->getBelLocation(root_bel);
-    for (size_t i = 0; i < carry4s.size(); i++) {
+    const bool chain_runs_off_its_column =
+            chain_follows_the_carry4s && carry4_along(root_bel, int(carry4s.size()) - 1, true) == BelId();
+    if (chain_runs_off_its_column)
+        log_error("CARRY4 '%s' has BEL '%s', but its chain of %d CARRY4s would then run past the end of its column "
+                  "of CARRY4s\n",
+                  root_set_by->name.c_str(ctx), design_bel(root_set_by, root_set_by_bel).c_str(), int(carry4s.size()));
+    const bool offsets_are_fixed = !chain_follows_the_carry4s;
+    for (size_t i = 0; offsets_are_fixed && i < carry4s.size(); i++) {
         Loc loc = root_loc;
         loc.y += carry4s.at(i)->constr_y;
         loc.z = BEL_CARRY4;
