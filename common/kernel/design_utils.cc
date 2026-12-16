@@ -32,6 +32,8 @@ void print_utilisation(const Context *ctx)
     std::map<IdString, int> used_types;
     pool<BelId> counted_bels;
     for (auto &cell : ctx->cells) {
+        if (cell.second->pseudo_cell)
+            continue;
         // Same rule as the JSON report. Packing has already bound the IO cells.
         const CellInfo *ci = cell.second.get();
         const bool cell_is_placed = ci->bel != BelId();
