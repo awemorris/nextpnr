@@ -1277,6 +1277,65 @@ TEST_F(XilinxPackTest, carry4_bel_whose_chain_crosses_a_row_without_carry4_is_an
     EXPECT_THROW(p.pack_carries(), log_execution_error_exception);
 }
 
+// -o carry-both-slices=1: carry chains in either slice, and on the rows where the CARRY4s are
+static void carry_chains_in_both_slices(Context *ctx)
+{
+    ctx->args.options.insert(
+            std::make_pair(std::string("carry-both-slices"), po::variable_value(boost::any(std::string("1")), false)));
+}
+
+static BelId bel_rows_below(Context *ctx, BelId bel, int rows)
+{
+    Loc loc = ctx->getBelLocation(bel);
+    loc.y += rows;
+    return ctx->getBelByLocation(loc);
+}
+
+// With carry chains in both slices, the placer puts block 1 of a chain on the
+// next CARRY4 up the column: across a row without logic, but not across a hard
+// block.
+TEST_F(XilinxPackTest, carry_chain_crosses_a_row_without_logic_and_not_a_hard_block)
+{
+    carry_chains_in_both_slices(ctx);
+    CellInfo *root = ctx->createCell(ctx->id("r"), id_CARRY4);
+    root->cluster = root->name;
+    root->constr_abs_z = true;
+    root->constr_z = BEL_CARRY4;
+    CellInfo *child = ctx->createCell(ctx->id("c"), id_CARRY4);
+    child->cluster = root->name;
+    child->constr_x = 0;
+    child->constr_y = -1;
+    child->constr_abs_z = true;
+    child->constr_z = BEL_CARRY4;
+    root->constr_children.push_back(child);
+    // the top CARRY4 of a column below a hard block, and of one below a row without logic
+    BelId below_block = BelId(), below_row = BelId();
+    for (auto bel : ctx->getBels()) {
+        if (ctx->getBelType(bel) != id_CARRY4 || ctx->getBelLocation(bel).z != BEL_CARRY4)
+            continue;
+        BelId up1 = bel_rows_below(ctx, bel, -1), up2 = bel_rows_below(ctx, bel, -2);
+        bool c1 = up1 != BelId() && ctx->getBelType(up1) == id_CARRY4;
+        bool c2 = up2 != BelId() && ctx->getBelType(up2) == id_CARRY4;
+        bool more_above = false;
+        for (int dy = 3; dy < 40 && !more_above; dy++) {
+            BelId up = bel_rows_below(ctx, bel, -dy);
+            more_above = up != BelId() && ctx->getBelType(up) == id_CARRY4;
+        }
+        if (!c1 && !c2 && more_above && below_block == BelId())
+            below_block = bel;
+        if (!c1 && c2 && below_row == BelId())
+            below_row = bel;
+    }
+    ASSERT_NE(below_block, BelId());
+    ASSERT_NE(below_row, BelId());
+    std::vector<std::pair<CellInfo *, BelId>> placement;
+    ASSERT_TRUE(xil->getClusterPlacement(root->cluster, below_row, placement));
+    ASSERT_EQ(placement.size(), 2u);
+    EXPECT_EQ(placement.at(1).second, bel_rows_below(ctx, below_row, -2));
+    placement.clear();
+    EXPECT_FALSE(xil->getClusterPlacement(root->cluster, below_block, placement));
+}
+
 // ---------------------------------------------------------------------------
 // Replication of a flip-flop whose sinks the placement spread apart (replicate.cc)
 

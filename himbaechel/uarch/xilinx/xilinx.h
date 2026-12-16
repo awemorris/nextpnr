@@ -165,11 +165,15 @@ struct XilinxImpl : HimbaechelAPI
     mutable pool<int> explained_tiles;
 
     // Clusters: a RAMB36E1 cascade chain is placed bel by bel along the
-    // chipdb's CASCADEOUT -> CASCADEIN wires; everything else is BaseArch's.
+    // chipdb's CASCADEOUT -> CASCADEIN wires; with carry_chains_in_both_slices(),
+    // a carry chain CARRY4 by CARRY4 up its column (carry4_next()); everything
+    // else is BaseArch's.
     bool getClusterPlacement(ClusterId cluster, BelId root_bel,
                              std::vector<std::pair<CellInfo *, BelId>> &placement) const override;
     Loc getClusterOffset(const CellInfo *cell) const override;
     BelId bram_cascade_next(BelId bel) const;
+    bool carry_chains_in_both_slices() const;
+    BelId carry4_next(BelId bel, bool up) const;
 
     // Pips
     // Lazily-built copy of fasm.cc's pseudo-pip table, so is_pip_unavail can
