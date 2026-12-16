@@ -1409,6 +1409,41 @@ TEST_F(XilinxPackTest, carry_chain_crosses_a_row_without_logic_and_not_a_hard_bl
     EXPECT_FALSE(xil->getClusterPlacement(root->cluster, below_block, placement));
 }
 
+// With carry chains in both slices, the offset of a block from its placed
+// root is the row the placer gives it, not the packer's estimate: across a
+// row without logic, two rows up for block 1.
+TEST_F(XilinxPackTest, carry_chain_offset_follows_the_placed_root)
+{
+    carry_chains_in_both_slices(ctx);
+    CellInfo *root = ctx->createCell(ctx->id("r"), id_CARRY4);
+    root->cluster = root->name;
+    root->constr_abs_z = true;
+    root->constr_z = BEL_CARRY4;
+    CellInfo *child = ctx->createCell(ctx->id("c"), id_CARRY4);
+    child->cluster = root->name;
+    child->constr_x = 0;
+    child->constr_y = -1;
+    child->constr_abs_z = true;
+    child->constr_z = BEL_CARRY4;
+    root->constr_children.push_back(child);
+    BelId below_row = BelId();
+    for (auto bel : ctx->getBels()) {
+        if (ctx->getBelType(bel) != id_CARRY4 || ctx->getBelLocation(bel).z != BEL_CARRY4)
+            continue;
+        BelId up1 = bel_rows_below(ctx, bel, -1), up2 = bel_rows_below(ctx, bel, -2);
+        bool c1 = up1 != BelId() && ctx->getBelType(up1) == id_CARRY4;
+        bool c2 = up2 != BelId() && ctx->getBelType(up2) == id_CARRY4;
+        if (!c1 && c2) {
+            below_row = bel;
+            break;
+        }
+    }
+    ASSERT_NE(below_row, BelId());
+    EXPECT_EQ(xil->getClusterOffset(child).y, -1);
+    ctx->bindBel(below_row, root, STRENGTH_STRONG);
+    EXPECT_EQ(xil->getClusterOffset(child).y, -2);
+}
+
 // ---------------------------------------------------------------------------
 // Replication of a flip-flop whose sinks the placement spread apart (replicate.cc)
 

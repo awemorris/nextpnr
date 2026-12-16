@@ -878,11 +878,24 @@ BelId XilinxImpl::carry4_next(BelId bel, bool up) const
 // a clock-region or BRKH row).  Once the root is placed, the offset is the
 // real one along the chipdb wires -- placer1 checks a child against this
 // offset, and with the estimate it rejected a legal pair 6 rows apart.
+// So is constr_y of a carry chain's block in both slices: once the root is
+// placed, the block's row is the one getClusterPlacement() gives it.
 Loc XilinxImpl::getClusterOffset(const CellInfo *cell) const
 {
     CellInfo *root = getClusterRootCell(cell->cluster);
     const bool in_a_bram_cascade = root->type == id_RAMB36E1_RAMB36E1 && root != cell;
     const bool root_is_placed = root->bel != BelId();
+    const bool in_a_carry_chain = root->type == id_CARRY4 && root->constr_abs_z && root != cell && cell->constr_y <= 0;
+    const bool rows_follow_the_carry4s = in_a_carry_chain && root_is_placed && carry_chains_in_both_slices();
+    if (rows_follow_the_carry4s) {
+        const int dy = -cell->constr_y, k = dy - dy / 26;
+        BelId bel = root->bel;
+        for (int i = 0; i < k && bel != BelId(); i++)
+            bel = carry4_next(bel, true);
+        const bool block_has_a_carry4 = bel != BelId();
+        if (block_has_a_carry4)
+            return Loc(cell->constr_x, ctx->getBelLocation(bel).y - ctx->getBelLocation(root->bel).y, 0);
+    }
     const bool offset_follows_the_chipdb = in_a_bram_cascade && root_is_placed;
     if (!offset_follows_the_chipdb)
         return HimbaechelAPI::getClusterOffset(cell);
