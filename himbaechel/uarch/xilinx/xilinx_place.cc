@@ -866,7 +866,18 @@ BelId XilinxImpl::carry4_next(BelId bel, bool up) const
     const Loc loc = ctx->getBelLocation(bel);
     const int step = up ? -1 : 1;
     for (int rows = 1; rows <= 2; rows++) {
-        const BelId next = ctx->getBelByLocation(Loc(loc.x, loc.y + rows * step, loc.z));
+        const int y = loc.y + rows * step;
+        const bool row_is_on_the_grid = y >= 0 && y < ctx->getGridDimY();
+        if (!row_is_on_the_grid)
+            return BelId();
+        // A tile of the same type has the bel at the same index: no search through the tile's bels, which
+        // the placers would otherwise pay for on every step up every chain (getClusterOffset()).
+        BelId next(tile_by_xy(ctx->chip_info, loc.x, y), bel.index);
+        const bool tile_has_the_bel_at_its_index =
+                next.index < chip_tile_info(ctx->chip_info, next.tile).bels.ssize() &&
+                chip_bel_info(ctx->chip_info, next).z == loc.z;
+        if (!tile_has_the_bel_at_its_index)
+            next = ctx->getBelByLocation(Loc(loc.x, y, loc.z));
         const bool row_has_a_carry4 = next != BelId() && ctx->isValidBelForCellType(id_CARRY4, next);
         if (row_has_a_carry4)
             return next;
