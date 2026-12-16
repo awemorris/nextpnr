@@ -90,6 +90,8 @@ po::options_description XilinxImpl::getUArchOptions()
     specific.add_options()("preplaced", po::value<std::string>(),
                            "before placing, pin the cells named in this file to the bels they had in a reference "
                            "build (scripts/routing_dump.py from that build's --write JSON), packer-made cells included");
+    specific.add_options()("carry-both-slices", po::value<std::string>(),
+                           "1: a carry chain may use either slice of a logic tile (on with preplaced=)");
     specific.add_options()("arc-delays", po::value<std::string>(),
                            "after routing, write each connection's routed delay and setup slack to this file");
     specific.add_options()("place-metrics", po::value<std::string>(),
@@ -1198,6 +1200,10 @@ void XilinxImpl::prePlace()
     init_clock_tree();
     assign_cell_tags();
     index_control_sets();
+    // Before placement, for getClusterOffset(): the runs of CARRY4s a carry chain can take
+    const bool chains_in_both_slices = carry_chains_in_both_slices();
+    if (chains_in_both_slices)
+        index_carry4_runs();
     cell_tags_set = true;
     for (auto &cell : ctx->cells) {
         CellInfo *ci = cell.second.get();
