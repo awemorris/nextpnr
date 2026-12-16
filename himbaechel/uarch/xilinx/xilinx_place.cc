@@ -871,7 +871,7 @@ BelId XilinxImpl::carry4_next(BelId bel, bool up) const
         if (!row_is_on_the_grid)
             return BelId();
         // A tile of the same type has the bel at the same index: no search through the tile's bels, which
-        // the placers would otherwise pay for on every step up every chain (getClusterOffset()).
+        // the legaliser would otherwise pay for on every step up every chain it tries (getClusterPlacement()).
         BelId next(tile_by_xy(ctx->chip_info, loc.x, y), bel.index);
         const bool tile_has_the_bel_at_its_index =
                 next.index < chip_tile_info(ctx->chip_info, next.tile).bels.ssize() &&
@@ -885,6 +885,25 @@ BelId XilinxImpl::carry4_next(BelId bel, bool up) const
     return BelId();
 }
 
+// The runs of CARRY4s up each column and slice that a carry chain can take, one after another
+// (carry4_next()): each CARRY4 site's run and place in it, from the bottom, and the row of each place.
+void XilinxImpl::index_carry4_runs()
+{
+    carry4_run_of.clear();
+    carry4_run_rows.clear();
+    for (BelId bel : ctx->getBels()) {
+        const bool starts_a_run = ctx->isValidBelForCellType(id_CARRY4, bel) && carry4_next(bel, false) == BelId();
+        if (!starts_a_run)
+            continue;
+        std::vector<int> rows;
+        for (BelId next = bel; next != BelId(); next = carry4_next(next, true)) {
+            carry4_run_of[next] = std::make_pair(int(carry4_run_rows.size()), int(rows.size()));
+            rows.push_back(ctx->getBelLocation(next).y);
+        }
+        carry4_run_rows.push_back(std::move(rows));
+    }
+}
+
 // constr_y of a cascade block is only an estimate (5 rows per link; 6 across
 // a clock-region or BRKH row).  Once the root is placed, the offset is the
 // real one along the chipdb wires -- placer1 checks a child against this
@@ -896,16 +915,19 @@ Loc XilinxImpl::getClusterOffset(const CellInfo *cell) const
     CellInfo *root = getClusterRootCell(cell->cluster);
     const bool in_a_bram_cascade = root->type == id_RAMB36E1_RAMB36E1 && root != cell;
     const bool root_is_placed = root->bel != BelId();
+    // The runs of CARRY4s exist only with carry chains in both slices (index_carry4_runs()); the placers ask
+    // this for every member of a cluster, over and over, so it is a lookup
     const bool in_a_carry_chain = root->type == id_CARRY4 && root->constr_abs_z && root != cell && cell->constr_y <= 0;
-    const bool rows_follow_the_carry4s = in_a_carry_chain && root_is_placed && carry_chains_in_both_slices();
+    const bool rows_follow_the_carry4s = in_a_carry_chain && root_is_placed && !carry4_run_of.empty();
     if (rows_follow_the_carry4s) {
         const int dy = -cell->constr_y, k = dy - dy / 26;
-        BelId bel = root->bel;
-        for (int i = 0; i < k && bel != BelId(); i++)
-            bel = carry4_next(bel, true);
-        const bool block_has_a_carry4 = bel != BelId();
-        if (block_has_a_carry4)
-            return Loc(cell->constr_x, ctx->getBelLocation(bel).y - ctx->getBelLocation(root->bel).y, 0);
+        auto run = carry4_run_of.find(root->bel);
+        const bool run_reaches_the_block = run != carry4_run_of.end() &&
+                                           run->second.second + k < int(carry4_run_rows.at(run->second.first).size());
+        if (run_reaches_the_block) {
+            const std::vector<int> &rows = carry4_run_rows.at(run->second.first);
+            return Loc(cell->constr_x, rows.at(run->second.second + k) - rows.at(run->second.second), 0);
+        }
     }
     const bool offset_follows_the_chipdb = in_a_bram_cascade && root_is_placed;
     if (!offset_follows_the_chipdb)

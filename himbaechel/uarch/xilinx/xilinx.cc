@@ -1200,6 +1200,10 @@ void XilinxImpl::prePlace()
     init_clock_tree();
     assign_cell_tags();
     index_control_sets();
+    // Before placement, for getClusterOffset(): the runs of CARRY4s a carry chain can take
+    const bool chains_in_both_slices = carry_chains_in_both_slices();
+    if (chains_in_both_slices)
+        index_carry4_runs();
     cell_tags_set = true;
     for (auto &cell : ctx->cells) {
         CellInfo *ci = cell.second.get();

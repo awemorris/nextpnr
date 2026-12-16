@@ -1439,6 +1439,7 @@ TEST_F(XilinxPackTest, carry_chain_offset_follows_the_placed_root)
         }
     }
     ASSERT_NE(below_row, BelId());
+    xil->index_carry4_runs();
     EXPECT_EQ(xil->getClusterOffset(child).y, -1);
     ctx->bindBel(below_row, root, STRENGTH_STRONG);
     EXPECT_EQ(xil->getClusterOffset(child).y, -2);

@@ -174,6 +174,11 @@ struct XilinxImpl : HimbaechelAPI
     BelId bram_cascade_next(BelId bel) const;
     bool carry_chains_in_both_slices() const;
     BelId carry4_next(BelId bel, bool up) const;
+    // With carry chains in both slices, filled before placement for getClusterOffset(): each CARRY4 site's
+    // run of CARRY4s up its column and its place in it, and the row of each place of each run
+    dict<BelId, std::pair<int, int>> carry4_run_of;
+    std::vector<std::vector<int>> carry4_run_rows;
+    void index_carry4_runs();
 
     // Pips
     // Lazily-built copy of fasm.cc's pseudo-pip table, so is_pip_unavail can
