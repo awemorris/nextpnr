@@ -627,10 +627,10 @@ bool Arch::getBelHidden(BelId bel) const
     auto flags = chip_bel_info(chip_info, bel).flags;
     if (flags & BelDataPOD::FLAG_HIDDEN) {
         return true;
-    } else if (flags & BelDataPOD::FLAG_PKGPIN) {
-        return get_bel_package_pin(bel) == nullptr;
+    } else if ((flags & BelDataPOD::FLAG_PKGPIN) && get_bel_package_pin(bel) == nullptr) {
+        return true;
     } else {
-        return false;
+        return uarch->getBelHidden(bel);
     }
 }
 

@@ -534,11 +534,7 @@ struct Arch : BaseArch<ArchRanges>
     PortType getBelPinType(BelId bel, IdString pin) const override;
     std::vector<IdString> getBelPins(BelId bel) const override;
 
-    bool getBelHidden(BelId bel) const final
-    {
-        const bool hidden_in_chipdb = chip_bel_info(chip_info, bel).flags & BelDataPOD::FLAG_HIDDEN;
-        return hidden_in_chipdb || uarch->getBelHidden(bel);
-    }
+    bool getBelHidden(BelId bel) const final;
     BelId getBelUtilisationBel(BelId bel) const final { return uarch->getBelUtilisationBel(bel); }
 
     // -------------------------------------------------
