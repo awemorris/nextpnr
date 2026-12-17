@@ -587,7 +587,8 @@ jobs:
           # simplification.  Stretch, and honestly so: it answers whether
           # nextpnr completes at this scale and what it costs.  No bitstream
           # from this netlist has been on hardware, so nothing here claims it
-          # runs.
+          # runs.  -o bram-place-nearer=off: of 18 seeds, 4 did not route
+          # with bram-place's move-nearer pass and none without it.
           - name: vc707-litex-rocket
             tier: stretch
             source: netlist
@@ -598,6 +599,7 @@ jobs:
             part: xc7vx485tffg1761-2
             die: xc7vx485t
             timeout: 600
+            pnr_flags: --placer-heap-timingweight 60 -o bram-place-nearer=off
 
           - name: vc707-litex-linux-smp
             tier: stretch
