@@ -131,6 +131,9 @@ po::options_description XilinxImpl::getUArchOptions()
     specific.add_options()("bram-place", po::value<std::string>(),
                            "place block RAMs by read-mux group and the rest again around them: on (default; dies with "
                            "measured clock delays only), off, or force (any die); see bram_place.cc");
+    specific.add_options()("bram-place-nearer", po::value<std::string>(),
+                           "on (default): bram-place keeps the block RAMs where the first placement put them and "
+                           "moves each only to a free site nearer its readers; off: it places them all again");
     specific.add_options()("timing-opt", po::value<std::string>(),
                            "after placing, the timing-driven placement optimisation on the critical paths: R[,N] moves a "
                            "cell up to R tiles, N rounds (default 30); off unless given");
