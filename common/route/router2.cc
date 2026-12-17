@@ -226,15 +226,42 @@ struct Router2
         }
     }
 
+#ifdef ARCH_HIMBAECHEL
+    static constexpr uint32_t invalid_index = std::numeric_limits<uint32_t>::max();
+    std::vector<uint32_t> tile_offset;
+    std::vector<uint32_t> tile_wire_index;
+#else
     dict<WireId, int> wire_to_idx;
+#endif
     std::vector<PerWireData> flat_wires;
 
-    PerWireData &wire_data(WireId w) { return flat_wires[wire_to_idx.at(w)]; }
+    inline uint32_t wire_index(WireId w)
+    {
+#ifdef ARCH_HIMBAECHEL
+        return tile_wire_index[tile_offset[w.tile] + w.index];
+#else
+        return wire_to_idx.at(w);
+#endif
+    }
+
+
+    PerWireData &wire_data(WireId w) { return flat_wires[wire_index(w)]; }
 
     void setup_wires()
     {
         // Set up per-wire structures, so that MT parts don't have to do any memory allocation
         // This is possibly quite wasteful and not cache-optimal; further consideration necessary
+
+#ifdef ARCH_HIMBAECHEL
+        uint32_t num_tiles = ctx->chip_info->tile_insts.size();
+        tile_offset.resize(num_tiles);
+        for (uint32_t tile = 0; tile < num_tiles; tile++) {
+            tile_offset[tile] = tile_wire_index.size();
+            auto &tile_data = chip_tile_info(ctx->chip_info, tile);
+            tile_wire_index.resize(tile_wire_index.size() + tile_data.wires.size(), invalid_index);
+        }
+#endif
+
         for (auto wire : ctx->getWires()) {
             PerWireData pwd;
             pwd.w = wire;
@@ -263,7 +290,11 @@ struct Router2
             pwd.x = (wire_loc.x0 + wire_loc.x1) / 2;
             pwd.y = (wire_loc.y0 + wire_loc.y1) / 2;
 
+#ifdef ARCH_HIMBAECHEL
+            tile_wire_index[tile_offset[wire.tile] + wire.index] = uint32_t(flat_wires.size());
+#else
             wire_to_idx[wire] = int(flat_wires.size());
+#endif
             flat_wires.push_back(pwd);
         }
 
@@ -913,8 +944,8 @@ struct Router2
         if (dst_wire == WireId())
             ARC_LOG_ERR("No wire found for port %s on destination cell %s.\n", ctx->nameOf(usr.port),
                         ctx->nameOf(usr.cell));
-        int src_wire_idx = const_mode ? -1 : wire_to_idx.at(src_wire);
-        int dst_wire_idx = wire_to_idx.at(dst_wire);
+        int src_wire_idx = const_mode ? -1 : wire_index(src_wire);
+        int dst_wire_idx = wire_index(dst_wire);
         // Calculate a timing weight based on criticality
         float crit = get_arc_crit(net, i);
         float crit_weight = std::max<float>(0.05f, (1.0f - std::pow(crit, 2)));
@@ -956,7 +987,7 @@ struct Router2
             auto seed_queue_fwd = [&](WireId wire, float cost = 0) {
                 WireScore base_score;
                 base_score.cost = cost;
-                int wire_idx = wire_to_idx.at(wire);
+                int wire_idx = wire_index(wire);
                 base_score.togo_cost = get_togo_cost(net, i, wire_idx, dst_wire, false, crit_weight);
                 t.fwd_queue.push(QueuedWire(wire_idx, base_score));
                 set_visited_fwd(t, wire_idx, PipId(), cost);
@@ -989,7 +1020,7 @@ struct Router2
             auto seed_queue_bwd = [&](WireId wire) {
                 WireScore base_score;
                 base_score.cost = 0;
-                int wire_idx = wire_to_idx.at(wire);
+                int wire_idx = wire_index(wire);
                 base_score.togo_cost = get_togo_cost(net, i, wire_idx, src_wire, true, crit_weight);
                 t.bwd_queue.push(QueuedWire(wire_idx, base_score));
                 set_visited_bwd(t, wire_idx, PipId(), 0.0);
@@ -1038,7 +1069,7 @@ struct Router2
                             if (!ctx->checkPipAvailForNet(dh, net))
                                 continue;
                             WireId next = ctx->getPipDstWire(dh);
-                            int next_idx = wire_to_idx.at(next);
+                            int next_idx = wire_index(next);
                             WireScore next_score;
                             next_score.cost = curr.score.cost + score_wire_for_arc(net, i, phys_pin, next, dh, crit_weight);
                             next_score.togo_cost =
@@ -1118,7 +1149,7 @@ struct Router2
                             if (!ctx->checkPipAvailForNet(uh, net))
                                 continue;
                             WireId next = ctx->getPipSrcWire(uh);
-                            int next_idx = wire_to_idx.at(next);
+                            int next_idx = wire_index(next);
                             WireScore next_score;
                             next_score.cost = curr.score.cost + score_wire_for_arc(net, i, phys_pin, next, uh, crit_weight);
                             next_score.togo_cost = const_mode
@@ -1183,7 +1214,7 @@ struct Router2
                         ROUTE_LOG_DBG("         fwd pip: %s (%d, %d)\n", ctx->nameOfPip(pip),
                                       ctx->getPipLocation(pip).x, ctx->getPipLocation(pip).y);
                     }
-                    cursor_bwd = wire_to_idx.at(ctx->getPipSrcWire(pip));
+                    cursor_bwd = wire_index(ctx->getPipSrcWire(pip));
                 }
 
                 while (cursor_bwd != src_wire_idx) {
@@ -1201,7 +1232,7 @@ struct Router2
                     bind_pip_internal(nd, i, cursor_bwd, pip);
                     if (pip == PipId())
                         break;
-                    cursor_bwd = wire_to_idx.at(ctx->getPipSrcWire(pip));
+                    cursor_bwd = wire_index(ctx->getPipSrcWire(pip));
                 }
 
                 NPNR_ASSERT(cursor_bwd == src_wire_idx);
@@ -1223,7 +1254,7 @@ struct Router2
                                   ctx->getPipLocation(pip).y);
                 }
 
-                cursor_fwd = wire_to_idx.at(ctx->getPipDstWire(pip));
+                cursor_fwd = wire_index(ctx->getPipDstWire(pip));
                 bind_pip_internal(nd, i, cursor_fwd, pip);
                 if (ctx->debug && !is_mt) {
                     auto &wd = flat_wires.at(cursor_fwd);
@@ -1674,7 +1705,7 @@ struct Router2
         for (size_t i = 0; i < nets_by_udata.size(); i++) {
             IdString name = nets_by_udata.at(i)->name;
             for (const auto &wire : nets.at(i).wires) {
-                const auto &wd = flat_wires.at(wire_to_idx.at(wire.first));
+                const auto &wd = flat_wires.at(wire_index(wire.first));
                 if (wd.curr_cong > 1)
                     congestion_by_net[name] += (wd.curr_cong - 1);
             }
