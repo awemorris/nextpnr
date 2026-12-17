@@ -193,6 +193,17 @@ make -j$(nproc)
 sudo make install
 ```
 
+#### machxo2
+
+For Lattice MachXO2, MachXO3 and MachXO3D support, install [Project Trellis](https://github.com/YosysHQ/prjtrellis) as for nextpnr-ecp5 above.
+
+```
+mkdir -p build && cd build
+cmake .. -DARCH="himbaechel" -DHIMBAECHEL_UARCH="machxo2" -DTRELLIS_INSTALL_PREFIX=/usr/local
+make -j$(nproc)
+sudo make install
+```
+
 #### xilinx
 
 For reserving a window of the fabric and loading circuits into it through `ICAPE2` at runtime, see [docs/xilinx-partial-reconfiguration.md](docs/xilinx-partial-reconfiguration.md).

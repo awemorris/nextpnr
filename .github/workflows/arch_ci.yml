@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [mistral, ice40, ecp5, generic, nexus, machxo2, himbaechel, rust]
+        arch: [mistral, ice40, ecp5, generic, nexus, himbaechel, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
