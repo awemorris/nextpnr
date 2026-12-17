@@ -331,11 +331,13 @@ bool Arch::route()
     } else {
         log_error("Himbächel architecture does not support router '%s'\n", router.c_str());
     }
-    std::lock_guard<Context> lock{*getCtx()};
-    uarch->postRoute();
-    getCtx()->settings[getCtx()->id("route")] = 1;
-    archInfoToAttributes();
-    uarch->postRouteArchInfo();
+    {
+        std::lock_guard<Context> lock{*getCtx()};
+        uarch->postRoute();
+        getCtx()->settings[getCtx()->id("route")] = 1;
+        archInfoToAttributes();
+        uarch->postRouteArchInfo();
+    }
     set_fast_pip_delays(false);
     return result;
 }
