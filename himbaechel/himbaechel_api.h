@@ -172,9 +172,6 @@ struct HimbaechelAPI
     virtual void configurePlacerStatic(PlacerStaticCfg &cfg);
     virtual void configureRouter2(Router2Cfg &cfg) {};
 
-    // For custom router configuration
-    virtual void configureRouter2(Router2Cfg &cfg) {};
-
     virtual std::string getDefaultRouter() const { return "router1"; };
 
     virtual ~HimbaechelAPI() {};
