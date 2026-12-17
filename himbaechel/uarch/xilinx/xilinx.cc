@@ -1231,7 +1231,10 @@ void XilinxImpl::postPlace()
         if (has_iterations)
             cfg.iterations = std::max(1, std::atoi(v.c_str() + comma + 1));
         log_info("timing-opt: radius %d tiles, %d rounds\n", cfg.radius, cfg.iterations);
-        timing_opt(ctx, cfg);
+        {
+            ContextUnlocked unlocked(ctx);
+            timing_opt(ctx, cfg);
+        }
     }
     refine_sparse_bels();
     replicate_merged_ffs();
