@@ -12,9 +12,9 @@ function get_dependencies {
     pip install --break-system-packages apycula
     # Fetch prjpeppercorn, at the last revision of the database version the
     # GateMate generator accepts (gen/arch_gen.py exits on anything but its
-    # EXPECTED_VERSION, 1.13; upstream moved to 1.14 on 2026-10-19)
+    # EXPECTED_VERSION, 1.14; upstream moved to 1.15 on 2026-11-25)
     git clone https://github.com/YosysHQ/prjpeppercorn ${PEPPERCORN_PATH}
-    git -C ${PEPPERCORN_PATH} checkout b1eb52f4
+    git -C ${PEPPERCORN_PATH} checkout dca4a544
 }
 
 function build_nextpnr {
