@@ -535,6 +535,9 @@ class StaticPlacer
                 }
             }
         }
+        if (ci->bel == BelId())
+            log_error("Unable to place cell '%s', no BELs remaining to implement cell type '%s'\n", ctx->nameOf(ci),
+                      ci->type.c_str(ctx));
     }
 
     void place_clustered_misc(CellInfo *ci)
@@ -572,6 +575,9 @@ class StaticPlacer
                 }
             }
         }
+        if (ci->bel == BelId())
+            log_error("Unable to place cell cluster '%s', no BELs remaining to implement cell type '%s'\n",
+                      ctx->nameOf(ci), ci->type.c_str(ctx));
     }
 
     void init_cells()
