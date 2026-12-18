@@ -129,7 +129,6 @@ Arch::Arch(ArchArgs args) : args(args)
     pip_to_net.resize(chip_info->pip_data.size());
     switches_locked.resize(chip_info->num_switches);
 
-    BaseArch::init_cell_types();
     BaseArch::init_bel_buckets();
 }
 
@@ -1134,6 +1133,13 @@ TimingPortClass Arch::getPortTimingClass(const CellInfo *cell, IdString port, in
             return TMG_REGISTER_OUTPUT;
         else
             return TMG_REGISTER_INPUT;
+    } else if (cell->type == id_SB_FILTER_50NS) {
+        if (port == id_FILTERIN)
+            return TMG_COMB_INPUT;
+        else if (port == id_FILTEROUT)
+            return TMG_COMB_OUTPUT;
+        else
+            return TMG_IGNORE;
     }
     log_error("cell type '%s' is unsupported (instantiated as '%s')\n", cell->type.c_str(this), cell->name.c_str(this));
 }

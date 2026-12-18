@@ -99,6 +99,16 @@ struct PseudoPipKey
 
 void xlnx_build_pseudo_pip_config(Context *ctx, dict<PseudoPipKey, std::vector<std::string>> &pp_config);
 
+// Arch::place and Arch::route call the uarch's pre- and post- hooks with the context locked (for the GUI).  A placer or
+// a router run from such a hook takes that lock itself, so the hook lets go of it for the call, and takes it back on
+// the way out, an error included.
+struct ContextUnlocked
+{
+    Context *ctx;
+    explicit ContextUnlocked(Context *ctx) : ctx(ctx) { ctx->unlock(); }
+    ~ContextUnlocked() { ctx->lock(); }
+};
+
 struct XilinxImpl : HimbaechelAPI
 {
 

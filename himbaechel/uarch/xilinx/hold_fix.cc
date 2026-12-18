@@ -517,7 +517,10 @@ void XilinxImpl::fixup_hold()
     // anything, to separate a router2 re-entrancy problem from an insertion bug.
     if (getenv("HOLDFIX_REROUTE_ONLY")) {
         log_info("Hold-fix: HOLDFIX_REROUTE_ONLY set -- rerouting with no insertion.\n");
-        router2(ctx, rcfg);
+        {
+            ContextUnlocked unlocked(ctx);
+            router2(ctx, rcfg);
+        }
         timing_analysis(ctx, true, true, false, true, true);
         return;
     }
@@ -1029,7 +1032,10 @@ void XilinxImpl::fixup_hold()
                 log_info("Hold-fix: timing ripup off for this repair route.\n");
             }
             pr_window_index_nets(); // the buffers moved sinks to new nets
-            router2(ctx, rcfg);
+            {
+                ContextUnlocked unlocked(ctx);
+                router2(ctx, rcfg);
+            }
             const bool restore_tmg_ripup = tmg_ripup_is_on;
             if (restore_tmg_ripup)
                 ctx->settings[tmg_ripup_key] = saved_tmg_ripup;

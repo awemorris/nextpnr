@@ -873,7 +873,6 @@ struct FasmBackend
 
                 pop();
 
-
                 NetInfo *sr = ff->getPort(id_SR), *ce = ff->getPort(id_CE);
 
                 SET_CHECK(is_srused, sr != nullptr && sr->name != ctx->id("$PACKER_GND_NET"));

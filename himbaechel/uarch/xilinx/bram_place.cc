@@ -429,7 +429,12 @@ void XilinxImpl::replace_around_brams()
     PlacerHeapCfg cfg(ctx);
     configurePlacerHeap(cfg);
     cfg.ioBufTypes.insert(ctx->id("GENERIC_IOB"));
-    const bool second_pass_failed = !placer_heap(ctx, cfg);
+    bool placed;
+    {
+        ContextUnlocked unlocked(ctx);
+        placed = placer_heap(ctx, cfg);
+    }
+    const bool second_pass_failed = !placed;
     if (second_pass_failed)
         log_error("bram-place: the second placement failed\n");
 }
