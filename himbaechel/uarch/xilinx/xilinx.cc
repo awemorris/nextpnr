@@ -2364,16 +2364,10 @@ delay_t XilinxImpl::estimateDelay(WireId src, WireId dst) const
 
 delay_t XilinxImpl::predictDelay(Loc src_loc, IdString src_pin, Loc dst_loc, IdString dst_pin) const
 {
-    bool both_bels_known = src_bel != BelId() && dst_bel != BelId();
-    if (!both_bels_known)
-        return 0;
-    delay_t clock_tree = predict_clock_tree_delay(src_bel, dst_bel);
+    delay_t clock_tree = predict_clock_tree_delay(src_loc, dst_loc);
     const bool clock_tree_applies = clock_tree >= 0;
     if (clock_tree_applies)
         return clock_tree;
-    int sx, sy, dx, dy;
-    tile_xy(ctx->chip_info, src_bel.tile, sx, sy);
-    tile_xy(ctx->chip_info, dst_bel.tile, dx, dy);
     // A carry chain costs nothing between adjacent slices: CIN takes the
     // dedicated path from the slice below, not general routing.  From
     // upstream; orthogonal to the tuned model below, which never sees these
@@ -2381,10 +2375,10 @@ delay_t XilinxImpl::predictDelay(Loc src_loc, IdString src_pin, Loc dst_loc, IdS
     if (dst_pin == id_CIN && src_pin == id_CO3)
         return 0;
     // Tuned predict-delay ported from nextpnr-xilinx arch.cc
-    if (src_bel.tile == dst_bel.tile) {
-        Loc dl = ctx->getBelLocation(src_bel), sl = ctx->getBelLocation(dst_bel);
-        bool same_slice = (dl.z >> 4) == (sl.z >> 4);
-        bool source_is_ff2 = (dl.z & 0xF) == BEL_FF2;
+    const bool same_tile = src_loc.x == dst_loc.x && src_loc.y == dst_loc.y;
+    if (same_tile) {
+        bool same_slice = (src_loc.z >> 4) == (dst_loc.z >> 4);
+        bool source_is_ff2 = (src_loc.z & 0xF) == BEL_FF2;
         if (same_slice)
             return 0;
         else if (source_is_ff2)
@@ -2392,11 +2386,11 @@ delay_t XilinxImpl::predictDelay(Loc src_loc, IdString src_pin, Loc dst_loc, IdS
         else
             return 150;
     }
-    delay_t measured = delay_matrix_lookup(dx - sx, dy - sy);
+    delay_t measured = delay_matrix_lookup(dst_loc.x - src_loc.x, dst_loc.y - src_loc.y);
     bool have_measured_delay = measured >= 0;
     if (have_measured_delay)
         return measured; // in or out of window -- extrapolated when out
-    int dist_x = std::abs(dx - sx), dist_y = std::abs(dy - sy);
+    int dist_x = std::abs(dst_loc.x - src_loc.x), dist_y = std::abs(dst_loc.y - src_loc.y);
     delay_t base = 30 * std::min(dist_x, 18) + 10 * std::max(dist_x - 18, 0) + 60 * std::min(dist_y, 6) +
                    20 * std::max(dist_y - 6, 0) + 300;
     return (base * 3) / 2; // xc7 (no measured matrix)
