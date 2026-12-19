@@ -661,7 +661,7 @@ struct Router2
             PipId pip = nd.wires.at(cursor).first;
             if (pip == PipId())
                 break;
-            size_t wire_idx = wire_to_idx.at(cursor);
+            size_t wire_idx = wire_index(cursor);
             bind_pip_internal(nd, usr, wire_idx, pip);
             cursor = ctx->getPipSrcWire(pip);
         }
@@ -2038,7 +2038,7 @@ struct Router2
         // to the values the snapshot was taken at.
         for (auto &w : s.wires)
             for (int k = 0; k < w.second.second; k++)
-                bind_pip_internal(nd, store_index<PortRef>(), wire_to_idx.at(w.first), w.second.first);
+                bind_pip_internal(nd, store_index<PortRef>(), wire_index(w.first), w.second.first);
         for (size_t u = 0; u < nd.arcs.size(); u++)
             for (size_t j = 0; j < nd.arcs.at(u).size(); j++) {
                 nd.arcs.at(u).at(j).routed = s.arcs.at(u).at(j).first;
