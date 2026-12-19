@@ -635,6 +635,35 @@ jobs:
             timeout: 360
             pnr_flags: --placer-heap-beta 0.7 --placer-heap-congestion-spread -o replicate=off
 
+          # legend64 at 75 MHz with its core on the memory controller's clock:
+          # an RV64GC Linux SoC (1 GiB of DDR3 through LiteDRAM, SGMII
+          # Ethernet, BPI flash) whose 48k core-clock endpoints and the DDR3
+          # controller share one PLL output, with no MMCM and no synchronisers
+          # between cache and controller.  59k cells from Verilator's
+          # structural backend, 33 unregistered DSP48E1s under a 64 x 64
+          # multiply.  It is the netlist of a board build: that bitstream
+          # levelled the DDR3 at 300 MHz and booted Debian from NFS at 75 MHz.
+          # What it exercises that the other entries do not: a multiplier
+          # path through DSP48E1s that is the design's slowest unless the
+          # tool can see through the DSP (it needs a chipdb with DSP arcs to
+          # be timed at all), 528-load cache address nets whose loads must
+          # not chain onto each other in routing, flip-flop replication next
+          # to F7/F8 muxes, and logic nothing reads that the packer removes.
+          # --timing-allow-fail: the gate's uncalibrated chipdb is not the
+          # one the board build was timed with; the Fmax is printed, not
+          # gated.  See its README.
+          - name: vc707-legend64-sync75
+            tier: stretch
+            source: netlist
+            design: vc707-legend64-sync75
+            netlist: legend64_vc707.json.gz
+            xdc: legend64_vc707.xdc
+            family: virtex7
+            part: xc7vx485tffg1761-2
+            die: xc7vx485t
+            timeout: 240
+            pnr_flags: --placer-heap-timingweight 100 --placer-heap-congestion-spread -o delay-matrix=$EX/delay-matrix-xc7vx485t.txt
+
     steps:
       - uses: actions/checkout@v4
         with:
