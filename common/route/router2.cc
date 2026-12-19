@@ -2422,6 +2422,53 @@ struct Router2
         do {
             ctx->sorted_shuffle(route_queue);
 
+            // The queue keeps its shuffled order, as at YosysHQ. These options read each net's
+            // criticality or worst slack, and --router2-slack-order sorts by it.
+            const bool an_option_reads_net_timing = cfg.slack_order || cfg.bb_budget || cfg.smooth_iters > 0;
+            const bool update_net_timing =
+                    timing_driven && an_option_reads_net_timing && int(route_queue.size()) >= 30;
+            if (update_net_timing) {
+                for (auto n : route_queue) {
+                    NetInfo *ni = nets_by_udata.at(n);
+                    auto &net = nets.at(n);
+                    net.max_crit = 0;
+                    net.worst_slack = std::numeric_limits<delay_t>::max();
+                    for (auto &usr : ni->users) {
+                        CellPortKey key(usr);
+                        net.max_crit = std::max(net.max_crit, tmg.get_criticality(key));
+                        // A sink with no timing path (a clock pin, a constant, an output buffer) reports the
+                        // largest delay_t as its slack, which the float round trip turns into the smallest:
+                        // leave such sinks out of the net's worst slack.
+                        const float slack = tmg.get_setup_slack(key);
+                        const bool has_timing_path = slack < 0.5f * float(std::numeric_limits<delay_t>::max());
+                        if (has_timing_path)
+                            net.worst_slack = std::min(net.worst_slack, delay_t(slack));
+                    }
+                    if (cfg.bb_budget)
+                        apply_budget_bb(net);
+                }
+                if (cfg.slack_order) {
+                    // Worst absolute slack first, rather than highest
+                    // criticality.  Criticality is normalised within a clock
+                    // domain, so in a design with several -- 100 MHz sys_clk,
+                    // 125 MHz ethernet, 200 MHz idelay, 12 MHz SGMII -- a net
+                    // at 0.9 in the slowest domain outranks one at 0.85 in the
+                    // domain that is actually failing, and gets first pick of
+                    // the routing resource it does not need.  Slack in
+                    // picoseconds is comparable across domains; criticality is
+                    // not.
+                    //
+                    // This ordering is only as good as the delay estimate
+                    // behind it, and on the first iteration nothing is routed
+                    // yet, so every number here comes from predictDelay().
+                    // That is why this is worth doing now: see
+                    // docs/measured-delay-matrix.md.
+                    std::stable_sort(route_queue.begin(), route_queue.end(), [&](int na, int nb) {
+                        return nets.at(na).worst_slack < nets.at(nb).worst_slack;
+                    });
+                }
+            }
+
             do_route();
             update_route_delays();
             route_queue.clear();
