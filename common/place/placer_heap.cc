@@ -238,7 +238,7 @@ class HeAPPlacer
                 auto it = seed.find(cell->name);
                 if (it == seed.end())
                     continue;
-                auto &cl = cell_locs.at(cell->name);
+                auto &cl = cell_locs.at(cell->udata);
                 cl.x = std::max(0, std::min(max_x, it->second.first));
                 cl.y = std::max(0, std::min(max_y, it->second.second));
                 cl.rawx = cl.x;
@@ -1826,15 +1826,15 @@ class HeAPPlacer
             auto loc = [&](CellInfo *c, int &x, int &y) -> bool {
                 if (c == nullptr)
                     return false;
-                auto it = p->cell_locs.find(c->name);
-                const bool cell_has_location = it != p->cell_locs.end();
-                if (!cell_has_location)
-                    return false;
+                // Every cell has a location by now: place_constraints() sets it
+                // for roots, locked and pseudo cells, update_all_chains() for
+                // the rest of each cluster.
+                const CellLocation &cl = p->cell_locs.at(c->udata);
                 // Locked and pseudo cells keep the location of a bel that
                 // build_fast_bels never saw (it skips bound bels), so they are
                 // not bounded by max_x/max_y the way solved cells are.
-                x = std::max(0, std::min(p->max_x, it->second.x));
-                y = std::max(0, std::min(p->max_y, it->second.y));
+                x = std::max(0, std::min(p->max_x, cl.x));
+                y = std::max(0, std::min(p->max_y, cl.y));
                 return true;
             };
             for (auto &net_pair : ctx->nets) {
