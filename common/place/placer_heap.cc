@@ -319,7 +319,14 @@ class HeAPPlacer
                      cfg.cell_placement_timeout);
         else
             log_info("Running main analytical placer.\n");
-        while (stalled < 5 && (solved_hpwl <= legal_hpwl * 0.8) && !(cfg.legaliseOnly && iter > 0)) {
+        // HeAP keeps the iteration with the least legal wirelength and stops
+        // after five in a row without a new one.  On a design that needs
+        // --placer-heap-congestion-spread that figure moves by about 5% from
+        // one iteration to the next, and five can end the loop on an early,
+        // lucky one whose placement router2 cannot finish; wait for ten.
+        const bool spreading_for_congestion = cfg.congestionSpread;
+        const int stall_limit = spreading_for_congestion ? 10 : 5;
+        while (stalled < stall_limit && (solved_hpwl <= legal_hpwl * 0.8) && !(cfg.legaliseOnly && iter > 0)) {
             // Alternate between particular bel types and all bels
             for (auto &run : heap_runs) {
                 auto run_startt = std::chrono::high_resolution_clock::now();
