@@ -234,7 +234,7 @@ def set_timings(ch):
             tmg.set_pip_class(grade=speed, name=k, delay=convert_timing(timing[k]))
         del timing
 
-EXPECTED_VERSION = 1.14
+EXPECTED_VERSION = 1.15
 
 RESOURCE_NAMES = {
     1 << 0:  "C_SELX",

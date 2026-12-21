@@ -24,6 +24,7 @@
 #include "nextpnr_assertions.h"
 #include "placer_heap.h"
 #include "placer_static.h"
+#include "router2.h"
 
 #define GEN_INIT_CONSTIDS
 #define HIMBAECHEL_CONSTIDS "uarch/gatemate/constids.inc"
@@ -1024,6 +1025,10 @@ void GateMateImpl::postRoute()
     }
 }
 
+void GateMateImpl::configureRouter2(Router2Cfg &cfg)
+{
+}
+
 BoundingBox GateMateImpl::getRouteBoundingBox(WireId src, WireId dst) const
 {
     int x0, y0, x1, y1;
@@ -1148,6 +1153,8 @@ void GateMateImpl::configurePlacerStatic(PlacerStaticCfg &cfg)
 
         ram.spacer_rect = StaticRect(1.0f, 1.0f);
     }
+
+    cfg.chainRipup = true;
 }
 
 int GateMateImpl::get_dff_config(CellInfo *dff) const
