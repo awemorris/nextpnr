@@ -4784,24 +4784,28 @@ struct FasmBackend
         auto common_cfg = int_or_default(ci->params, ctx->id("COMMON_CFG"), 0);
         write_int_vector("COMMON_CFG[31:0]", common_cfg, 32);
 
-        // according to ug476, these attributes contain magic undocumented and reserved wizard values
-        // TODO: check values
-        write_int_vector("QPLL_CFG[26:0]", 0b11010000000000111000001, 27);
-        write_int_vector("QPLL_CLKOUT_CFG[3:0]", 0, 4);
-        write_int_vector("QPLL_COARSE_FREQ_OVRD[5:0]", 0b10000, 6);
+        auto qpll_cfg = int_or_default(ci->params, ctx->id("QPLL_CFG"), 0x06801C1);
+        write_int_vector("QPLL_CFG[26:0]", qpll_cfg, 27);
+        auto qpll_clkout_cfg = int_or_default(ci->params, ctx->id("QPLL_CLKOUT_CFG"), 0);
+        write_int_vector("QPLL_CLKOUT_CFG[3:0]", qpll_clkout_cfg, 4);
+        auto qpll_coarse_freq_ovrd = int_or_default(ci->params, ctx->id("QPLL_COARSE_FREQ_OVRD"), 0b10000);
+        write_int_vector("QPLL_COARSE_FREQ_OVRD[5:0]", qpll_coarse_freq_ovrd, 6);
         auto coarse_freq_ovrd_en = int_or_default(ci->params, ctx->id("QPLL_COARSE_FREQ_OVRD_EN"), 0);
         if (coarse_freq_ovrd_en > 0)
             log_warning("According to UG476, the QPLL_COARSE_FREQ_OVRD_EN attribute must be 0, but it is not. Be sure you know what you are doing.\n");
         write_bit("QPLL_COARSE_FREQ_OVRD_EN[0]", coarse_freq_ovrd_en >= 1);
-        write_int_vector("QPLL_INIT_CFG[23:0]", 0b110, 24);
-        write_int_vector("QPLL_LOCK_CFG[15:0]", 0b10000111101000, 16);
-        write_int_vector("QPLL_LPF[3:0]", 0b1111, 4);
-        write_int_vector("QPLL_CP[9:0]", 0b11111, 10);
+        auto qpll_init_cfg = int_or_default(ci->params, ctx->id("QPLL_INIT_CFG"), 0x000006);
+        write_int_vector("QPLL_INIT_CFG[23:0]", qpll_init_cfg, 24);
+        auto qpll_lock_cfg = int_or_default(ci->params, ctx->id("QPLL_LOCK_CFG"), 0x21E8);
+        write_int_vector("QPLL_LOCK_CFG[15:0]", qpll_lock_cfg, 16);
+        auto qpll_lpf = int_or_default(ci->params, ctx->id("QPLL_LPF"), 0b1111);
+        write_int_vector("QPLL_LPF[3:0]", qpll_lpf, 4);
+        auto qpll_cp = int_or_default(ci->params, ctx->id("QPLL_CP"), 0b11111);
+        write_int_vector("QPLL_CP[9:0]", qpll_cp, 10);
         auto cp_monitor_en = int_or_default(ci->params, ctx->id("QPLL_CP_MONITOR_EN"), 0);
         if (cp_monitor_en > 0)
             log_warning("According to UG476, the QPLL_CP_MONITOR_EN attribute must be 0, but it is not. Be sure you know what you are doing.\n");
         write_bit("QPLL_CP_MONITOR_EN[0]", cp_monitor_en >= 1);
-        write_bit("QPLL_DMONITOR_SEL[0]", 0); // TODO: find real vivado default value
 
         auto qpll_refclk_div = int_or_default(ci->params, ctx->id("QPLL_REFCLK_DIV"), 1);
         bool invalid_qpll_refclk_div = qpll_refclk_div < 1 || qpll_refclk_div > 4;
@@ -4813,7 +4817,7 @@ struct FasmBackend
         auto qpll_fbdiv = int_or_default(ci->params, ctx->id("QPLL_FBDIV"), 1);
         write_int_vector("QPLL_FBDIV[9:0]", qpll_fbdiv, 10);
 
-        auto fbdiv_monitor_en = int_or_default(ci->params, ctx->id("FBDIV_MONITOR_EN"), 0);
+        auto fbdiv_monitor_en = int_or_default(ci->params, ctx->id("QPLL_FBDIV_MONITOR_EN"), 0);
         if (fbdiv_monitor_en > 0)
             log_warning("According to UG476, the QPLL_FBDIV_MONITOR_EN attribute must be 0, but it is 1. Be sure you know what you are doing.\n");
         write_bit("QPLL_FBDIV_MONITOR_EN[0]", fbdiv_monitor_en >= 1);
