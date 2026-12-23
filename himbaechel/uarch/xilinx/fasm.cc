@@ -3581,22 +3581,23 @@ struct FasmBackend
             write_vector(stringf("ZIS_%s_INVERTED[%d:0]", name.c_str(), width - 1), zinv);
         };
 
-        // value 1 is equivalent to 2, according to UG479
-        // but in real life, Vivado sets AREG_0 is 0,
-        // no bit is 1, and AREG_2 is 2
+        // Vivado sets a bit for each value, 1 included.  The Virtex-7 database
+        // has no AREG_1 or BREG_1 row, and fasm2frames refuses a line it does
+        // not have.
+        const bool one_has_a_row = !device_is_virtex7();
         auto areg = int_or_default(ci->params, ctx->id("AREG"), 1);
-        if (areg == 0 || areg == 2)
+        const bool areg_has_a_row = areg == 0 || areg == 2 || (areg == 1 && one_has_a_row);
+        if (areg_has_a_row)
             write_bit("AREG_" + std::to_string(areg));
 
         auto ainput = str_or_default(ci->params, ctx->id("A_INPUT"), "DIRECT");
         if (ainput == "CASCADE")
             write_bit("A_INPUT[0]");
 
-        // value 1 is equivalent to 2, according to UG479
-        // but in real life, Vivado sets AREG_0 is 0,
-        // no bit is 1, and AREG_2 is 2
+        // As AREG
         auto breg = int_or_default(ci->params, ctx->id("BREG"), 1);
-        if (breg == 0 || breg == 2)
+        const bool breg_has_a_row = breg == 0 || breg == 2 || (breg == 1 && one_has_a_row);
+        if (breg_has_a_row)
             write_bit("BREG_" + std::to_string(breg));
 
         auto binput = str_or_default(ci->params, ctx->id("B_INPUT"), "DIRECT");
