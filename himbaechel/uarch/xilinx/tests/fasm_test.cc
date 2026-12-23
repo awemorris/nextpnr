@@ -438,6 +438,58 @@ TEST_F(XilinxFasmVirtex7Test, lvcmos18_at_12_ma_writes_only_rows_its_bank_has)
     EXPECT_EQ(fasm.find("RIOB18_X312Y8.IOB_Y0.LVCMOS18.DRIVE.I12_I8"), std::string::npos) << fasm;
 }
 
+// A DSP48E1 on the first DSP bel of the device
+static CellInfo *add_dsp(Context *ctx)
+{
+    CellInfo *dsp = ctx->createCell(ctx->id("dsp"), id_DSP48E1_DSP48E1);
+    for (BelId bel : ctx->getBels()) {
+        const bool is_dsp = ctx->getBelType(bel) == id_DSP48E1_DSP48E1;
+        if (is_dsp) {
+            ctx->bindBel(bel, dsp, STRENGTH_LOCKED);
+            break;
+        }
+    }
+    NPNR_ASSERT(dsp->bel != BelId());
+    return dsp;
+}
+
+// The AREG_<n> and BREG_<n> features of the FASM, in the order it has them
+static std::vector<std::string> written_input_registers(const std::string &fasm)
+{
+    std::vector<std::string> features;
+    std::stringstream lines(fasm);
+    for (std::string line; std::getline(lines, line);) {
+        const std::string feature = line.substr(line.rfind('.') + 1);
+        const bool is_input_register = feature.rfind("AREG_", 0) == 0 || feature.rfind("BREG_", 0) == 0;
+        if (is_input_register)
+            features.push_back(feature);
+    }
+    return features;
+}
+
+// One register on A or B, the default, wrote no feature at all. Vivado sets a bit for it.
+TEST_F(XilinxFasmTest, a_dsp_with_one_input_register_writes_areg_1_and_breg_1)
+{
+    CellInfo *dsp = add_dsp(ctx);
+    EXPECT_EQ(written_input_registers(write_fasm()), (std::vector<std::string>{"AREG_1", "BREG_1"}));
+    for (int n : {0, 1, 2}) {
+        dsp->params[ctx->id("AREG")] = Property(n, 32);
+        dsp->params[ctx->id("BREG")] = Property(2 - n, 32);
+        EXPECT_EQ(written_input_registers(write_fasm()),
+                  (std::vector<std::string>{"AREG_" + std::to_string(n), "BREG_" + std::to_string(2 - n)}));
+    }
+}
+
+// The Virtex-7 database has rows for 0 and 2 only.
+TEST_F(XilinxFasmVirtex7Test, a_dsp_writes_only_the_input_register_rows_its_database_has)
+{
+    CellInfo *dsp = add_dsp(ctx);
+    EXPECT_EQ(written_input_registers(write_fasm()), std::vector<std::string>{});
+    dsp->params[ctx->id("AREG")] = Property(0, 32);
+    dsp->params[ctx->id("BREG")] = Property(2, 32);
+    EXPECT_EQ(written_input_registers(write_fasm()), (std::vector<std::string>{"AREG_0", "BREG_2"}));
+}
+
 // LVCMOS15 outputs of a Virtex-7, one pin of each kind of HP tile: at 12 mA each writes its own drive row, and at
 // another strength the grouped one.
 class XilinxFasmVirtex7Lvcmos15Test : public XilinxFasmTest
