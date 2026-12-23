@@ -1091,3 +1091,68 @@ TEST_F(XilinxFasmStepdownTest, every_pad_of_a_low_voltage_bank_is_stepped_down)
     EXPECT_NE(fasm.find(b13), std::string::npos) << fasm;
     EXPECT_NE(fasm.find(a11), std::string::npos) << fasm;
 }
+
+// A GTXE2_COMMON on an xc7k160t, with the parameters each test gives it.
+class XilinxFasmKintex7GtxTest : public XilinxFasmTest
+{
+  protected:
+    void SetUp() override
+    {
+        init_share_dirname();
+        chipArgs.device = "xc7k160tffg676-2";
+        ctx = new Context(chipArgs);
+        ctx->uarch->init(ctx);
+        ctx->late_init();
+        xil = reinterpret_cast<XilinxImpl *>(ctx->uarch.get());
+    }
+
+    CellInfo *add_common()
+    {
+        CellInfo *common = ctx->createCell(ctx->id("common"), id_GTXE2_COMMON);
+        for (BelId bel : ctx->getBels()) {
+            const bool is_common = ctx->getBelType(bel) == id_GTXE2_COMMON;
+            if (is_common) {
+                ctx->bindBel(bel, common, STRENGTH_LOCKED);
+                break;
+            }
+        }
+        NPNR_ASSERT(common->bel != BelId());
+        return common;
+    }
+
+    // What the FASM gives a feature of the GTXE2_COMMON: its bits, "1" for a single bit that is set, "" for no line
+    std::string written(const std::string &feature) const
+    {
+        const std::string fasm = write_fasm(), key = ".GTXE2_COMMON." + feature;
+        const size_t at = fasm.find(key);
+        if (at == std::string::npos)
+            return "";
+        const std::string rest = fasm.substr(at + key.size(), fasm.find('\n', at) - at - key.size());
+        const size_t bits_at = rest.find("'b");
+        return bits_at == std::string::npos ? "1" : rest.substr(bits_at + 2);
+    }
+};
+
+// The parameters an instance leaves out got a lower band QPLL_CFG and dividers of 1; Vivado writes the defaults of the
+// unisim primitive.
+TEST_F(XilinxFasmKintex7GtxTest, an_omitted_qpll_parameter_gets_the_default_of_the_primitive)
+{
+    add_common();
+    EXPECT_EQ(written("QPLL_CFG[26:0]"), "000011010000000000110000001");
+    EXPECT_EQ(written("QPLL_REFCLK_DIV[4:0]"), "00000");
+    EXPECT_EQ(written("QPLL_FBDIV[9:0]"), "0000000000");
+    EXPECT_EQ(written("QPLL_FBDIV_RATIO[0]"), "");
+}
+
+TEST_F(XilinxFasmKintex7GtxTest, a_qpll_parameter_that_is_given_is_written)
+{
+    CellInfo *common = add_common();
+    common->params[ctx->id("QPLL_CFG")] = Property(0x06801C1, 27);
+    common->params[ctx->id("QPLL_REFCLK_DIV")] = Property(1, 32);
+    common->params[ctx->id("QPLL_FBDIV")] = Property(0b0101110000, 10);
+    common->params[ctx->id("QPLL_FBDIV_RATIO")] = Property(1, 1);
+    EXPECT_EQ(written("QPLL_CFG[26:0]"), "000011010000000000111000001");
+    EXPECT_EQ(written("QPLL_REFCLK_DIV[4:0]"), "10000");
+    EXPECT_EQ(written("QPLL_FBDIV[9:0]"), "0101110000");
+    EXPECT_EQ(written("QPLL_FBDIV_RATIO[0]"), "1");
+}
