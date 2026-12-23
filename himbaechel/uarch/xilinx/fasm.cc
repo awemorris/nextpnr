@@ -4784,7 +4784,9 @@ struct FasmBackend
         auto common_cfg = int_or_default(ci->params, ctx->id("COMMON_CFG"), 0);
         write_int_vector("COMMON_CFG[31:0]", common_cfg, 32);
 
-        auto qpll_cfg = int_or_default(ci->params, ctx->id("QPLL_CFG"), 0x06801C1);
+        // The defaults are the primitive's own (unisim GTXE2_COMMON), which is what
+        // Vivado writes for a parameter the instance does not name.
+        auto qpll_cfg = int_or_default(ci->params, ctx->id("QPLL_CFG"), 0x0680181);
         write_int_vector("QPLL_CFG[26:0]", qpll_cfg, 27);
         auto qpll_clkout_cfg = int_or_default(ci->params, ctx->id("QPLL_CLKOUT_CFG"), 0);
         write_int_vector("QPLL_CLKOUT_CFG[3:0]", qpll_clkout_cfg, 4);
@@ -4807,14 +4809,14 @@ struct FasmBackend
             log_warning("According to UG476, the QPLL_CP_MONITOR_EN attribute must be 0, but it is not. Be sure you know what you are doing.\n");
         write_bit("QPLL_CP_MONITOR_EN[0]", cp_monitor_en >= 1);
 
-        auto qpll_refclk_div = int_or_default(ci->params, ctx->id("QPLL_REFCLK_DIV"), 1);
+        auto qpll_refclk_div = int_or_default(ci->params, ctx->id("QPLL_REFCLK_DIV"), 2);
         bool invalid_qpll_refclk_div = qpll_refclk_div < 1 || qpll_refclk_div > 4;
         if (invalid_qpll_refclk_div)
             log_error("QPLL_REFCLK_DIV can only range from 1 to 4, but is: %d\n", qpll_refclk_div);
         auto real_qpll_refclk_div = qpll_refclk_div == 1 ? 16 : qpll_refclk_div - 2;
         write_int_vector("QPLL_REFCLK_DIV[4:0]", real_qpll_refclk_div, 5);
 
-        auto qpll_fbdiv = int_or_default(ci->params, ctx->id("QPLL_FBDIV"), 1);
+        auto qpll_fbdiv = int_or_default(ci->params, ctx->id("QPLL_FBDIV"), 0);
         write_int_vector("QPLL_FBDIV[9:0]", qpll_fbdiv, 10);
 
         auto fbdiv_monitor_en = int_or_default(ci->params, ctx->id("QPLL_FBDIV_MONITOR_EN"), 0);
@@ -4822,7 +4824,7 @@ struct FasmBackend
             log_warning("According to UG476, the QPLL_FBDIV_MONITOR_EN attribute must be 0, but it is 1. Be sure you know what you are doing.\n");
         write_bit("QPLL_FBDIV_MONITOR_EN[0]", fbdiv_monitor_en >= 1);
 
-        auto qpll_fbdiv_ratio = int_or_default(ci->params, ctx->id("QPLL_FBDIV_RATIO"), 1);
+        auto qpll_fbdiv_ratio = int_or_default(ci->params, ctx->id("QPLL_FBDIV_RATIO"), 0);
         if (qpll_fbdiv_ratio > 1)
             log_error("QPLL_FBDIV_ratio can only be 0 or 1, but is: %d\n", qpll_fbdiv_ratio);
         write_bit("QPLL_FBDIV_RATIO[0]", qpll_fbdiv_ratio == 1);
