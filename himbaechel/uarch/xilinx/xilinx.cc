@@ -92,6 +92,12 @@ po::options_description XilinxImpl::getUArchOptions()
                            "build (scripts/routing_dump.py from that build's --write JSON), packer-made cells included");
     specific.add_options()("carry-both-slices", po::value<std::string>(),
                            "1: a carry chain may use either slice of a logic tile (on with preplaced=)");
+    specific.add_options()("carry-di-bypass", po::value<std::string>(),
+                           "on (default): route fabric CARRY4 DI inputs via the slice bypass pin instead of a 5LUT buffer; off restores buffers");
+    specific.add_options()("carry-s-keep", po::value<std::string>(),
+                           "on (default): keep LUT5/LUT6 drivers of CARRY4 S inputs in the carry slice with DI on the bypass pin");
+    specific.add_options()("carry-co-out", po::value<std::string>(),
+                           "on (default): allow CARRY4 CO outputs with fabric loads without splitting the chain when O is unread");
     specific.add_options()("arc-delays", po::value<std::string>(),
                            "after routing, write each connection's routed delay and setup slack to this file");
     specific.add_options()("place-metrics", po::value<std::string>(),
@@ -2132,6 +2138,12 @@ void XilinxImpl::assign_cell_tags()
                 ct.carry.x_sigs[i] = nullptr;
             }
             ct.carry.x_sigs[0] = ci->getPort(id_CYINIT);
+            const IdString id_di_bypass = existing_id(ctx, "DI_BYPASS");
+            const int di_bypass = id_di_bypass == IdString() ? 0 : int_or_default(ci->params, id_di_bypass, 0);
+            for (int i = 0; i < 4; i++) {
+                if (di_bypass & (1 << i))
+                    ct.carry.x_sigs[i] = ci->getPort(ctx->idf("DI%d", i));
+            }
         } else if (ci->type == id_RAMB18E1_RAMB18E1 || ci->type == id_RAMB36E1_RAMB36E1) {
             bool read_sdp = ((ci->type == id_RAMB18E1_RAMB18E1 &&
                               int_or_default(ci->params, ctx->id("READ_WIDTH_B"), 0) == 36) ||
