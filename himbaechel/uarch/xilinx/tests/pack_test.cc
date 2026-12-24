@@ -1487,6 +1487,100 @@ TEST_F(XilinxPackTest, carry_chain_offset_follows_the_placed_root)
     EXPECT_EQ(xil->getClusterOffset(child).y, -2);
 }
 
+// Non-constant DI inputs with no single-load LUT take the slice bypass pin (AX/BX/CX/DX)
+// via DI_BYPASS instead of creating buffer LUT1s, except position 0 when CYINIT uses AX.
+TEST_F(XilinxPackTest, carry_di_bypass_avoids_buffer_luts)
+{
+    XC7Packer p(ctx, xil);
+    make_carry4_chain(ctx, p, 1);
+    p.pack_constants();
+    p.pack_carries();
+    int carry4s = 0, lut1s = 0;
+    const CellInfo *packed = nullptr;
+    for (auto &cell : ctx->cells) {
+        if (cell.second->type == id_CARRY4) {
+            carry4s++;
+            packed = cell.second.get();
+        } else if (cell.second->type == id_LUT1) {
+            lut1s++;
+        }
+    }
+    ASSERT_EQ(carry4s, 1);
+    ASSERT_NE(packed, nullptr);
+    // DI[1..3] bypass (bits 1,2,3); DI[0] cannot share AX with distinct CYINIT net "cin".
+    EXPECT_EQ(int_or_default(packed->params, ctx->id("DI_BYPASS"), 0), 0b1110);
+    // 4 S feedthrough LUT1s + 1 DI[0] feedthrough LUT1 (3 DI buffer LUT1s saved).
+    EXPECT_EQ(lut1s, 5);
+}
+
+// A LUT6 driving S[1] is kept directly in the carry slice's 6LUT while DI[1] (even if constant)
+// takes the bypass pin, avoiding an illegal 6LUT+5LUT pair.
+TEST_F(XilinxPackTest, carry_s_keep_preserves_lut6_with_di_bypass)
+{
+    XC7Packer p(ctx, xil);
+    p.pack_constants();
+    NetInfo *gnd = ctx->nets.at(ctx->id("$PACKER_GND_NET")).get();
+    CellInfo *c4 = p.create_cell(id_CARRY4, ctx->id("c0"));
+    c4->connectPort(id_CYINIT, gnd);
+    CellInfo *s1_lut = ctx->createCell(ctx->id("s1_lut6"), id_LUT6);
+    s1_lut->params[id_INIT] = Property(0x123456789ABCDEF0ULL, 64);
+    for (int i = 0; i < 6; i++) {
+        IdString ip = ctx->idf("I%d", i);
+        s1_lut->addInput(ip);
+        s1_lut->connectPort(ip, ctx->createNet(ctx->idf("in%d", i)));
+    }
+    s1_lut->addOutput(id_O);
+    NetInfo *s1_net = ctx->createNet(ctx->id("s1_out"));
+    s1_lut->connectPort(id_O, s1_net);
+    for (int i = 0; i < 4; i++) {
+        c4->connectPort(ctx->idf("S[%d]", i), i == 1 ? s1_net : ctx->createNet(ctx->idf("s%d", i)));
+        c4->connectPort(ctx->idf("DI[%d]", i), i == 1 ? gnd : ctx->createNet(ctx->idf("di%d", i)));
+        c4->connectPort(ctx->idf("O[%d]", i), ctx->createNet(ctx->idf("o%d", i)));
+    }
+    p.pack_carries();
+    ASSERT_TRUE(ctx->cells.count(ctx->id("s1_lut6")));
+    const CellInfo *kept = ctx->cells.at(ctx->id("s1_lut6")).get();
+    EXPECT_NE(kept->cluster, ClusterId());
+    EXPECT_EQ(kept->constr_z, (1 << 4) | BEL_6LUT);
+    const CellInfo *root = ctx->cells.at(kept->cluster).get();
+    EXPECT_EQ(root->type, id_CARRY4);
+    // DI[1] (constant GND) had to take bypass because s1_lut6 occupies A6.
+    EXPECT_NE(int_or_default(root->params, ctx->id("DI_BYPASS"), 0) & (1 << 1), 0);
+}
+
+// With carry-co-out, a fabric load on CO[1] does not split the chain when O[1] is unread.
+TEST_F(XilinxPackTest, carry_co_out_exposes_unused_sum_position)
+{
+    XC7Packer p(ctx, xil);
+    p.pack_constants();
+    make_carry4_chain(ctx, p, 1);
+    CellInfo *c0 = ctx->cells.at(ctx->id("c0")).get();
+    // Disconnect O[1] so position 1's output mux is free for CO[1]
+    c0->disconnectPort(ctx->id("O[1]"));
+    NetInfo *co1 = ctx->createNet(ctx->id("co1_tap"));
+    c0->connectPort(ctx->id("CO[1]"), co1);
+    CellInfo *sink = ctx->createCell(ctx->id("tap_sink"), id_LUT1);
+    sink->params[id_INIT] = Property(0b10, 2);
+    sink->addInput(id_I0);
+    sink->addOutput(id_O);
+    sink->connectPort(id_I0, co1);
+    sink->connectPort(id_O, ctx->createNet(ctx->id("tap_o")));
+
+    p.pack_carries();
+    int carry4s = 0;
+    const CellInfo *packed = nullptr;
+    for (auto &cell : ctx->cells) {
+        if (cell.second->type == id_CARRY4) {
+            carry4s++;
+            packed = cell.second.get();
+        }
+    }
+    EXPECT_EQ(carry4s, 1);
+    ASSERT_NE(packed, nullptr);
+    EXPECT_EQ(packed->getPort(ctx->id("CO1")), co1);
+    EXPECT_EQ(co1->driver.cell, packed);
+}
+
 // ---------------------------------------------------------------------------
 // Replication of a flip-flop whose sinks the placement spread apart (replicate.cc)
 
