@@ -1815,7 +1815,18 @@ TEST_F(XilinxPackTest, carry_mid_chain_co_tap_recomputed_keeps_chain_unbroken)
     ASSERT_NE(tap_net, nullptr);
     ASSERT_NE(tap_net->driver.cell, nullptr);
     EXPECT_EQ(tap_net->driver.cell->type, id_LUT3);
-    EXPECT_EQ(tap_net->driver.cell->params.at(id_INIT).as_int64(), 0b01110010);
+    const int64_t init = tap_net->driver.cell->params.at(id_INIT).as_int64();
+    EXPECT_EQ(init, 0b01110010);
+    // Verify all 8 truth-table combinations for I0=S, I1=O (sum), I2=DI => CO = S ? ~O : DI
+    for (int di = 0; di <= 1; ++di) {
+        for (int sum = 0; sum <= 1; ++sum) {
+            for (int s = 0; s <= 1; ++s) {
+                int idx = (di << 2) | (sum << 1) | s;
+                int expected = s ? (1 - sum) : di;
+                EXPECT_EQ((init >> idx) & 1, expected) << "di=" << di << " sum=" << sum << " s=" << s;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

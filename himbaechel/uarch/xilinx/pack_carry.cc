@@ -266,7 +266,11 @@ void XC7Packer::pack_carries()
         if (!ctx->args.options.count(name))
             return def_val;
         const std::string &v = ctx->args.options.at(name).as<std::string>();
-        return v != "off" && v != "0";
+        if (v == "on" || v == "1")
+            return true;
+        if (v == "off" || v == "0")
+            return false;
+        log_error("-o %s=%s: expected on, 1, off or 0\n", name, v.c_str());
     };
     const bool di_bypass_allowed = opt_enabled("carry-di-bypass", true);
     const bool s_keep = opt_enabled("carry-s-keep", true);
@@ -324,17 +328,40 @@ void XC7Packer::pack_carries()
             bool is_mem_or_srl = tname.find("RAM") != std::string::npos || tname.find("SRL") != std::string::npos;
             if (is_mem_or_srl)
                 pinned_x_cells[pos].push_back(ci);
+            auto has_fabric_o5_user = [&](NetInfo *net) -> bool {
+                if (net == nullptr)
+                    return false;
+                for (const auto &usr : net->users) {
+                    CellInfo *uc = usr.cell;
+                    if (uc == nullptr)
+                        continue;
+                    if (uc->type == id_CARRY4 || uc->type == id_MUXCY || uc->type == id_XORCY)
+                        continue;
+                    if (uc->attrs.count(id_BEL)) {
+                        BelId ubel = ctx->getBelByNameStr(uc->attrs.at(id_BEL).as_string());
+                        if (ubel != BelId() && uarch->is_logic_tile(ubel)) {
+                            Loc uloc = ctx->getBelLocation(ubel);
+                            int ubtype = uloc.z & 0xF;
+                            if ((ubtype == BEL_FF || ubtype == BEL_FF2) &&
+                                Loc(uloc.x, uloc.y, uloc.z >> 4) == pos)
+                                continue;
+                        }
+                    }
+                    return true;
+                }
+                return false;
+            };
             if (btype == BEL_5LUT && !is_mem_or_srl) {
                 NetInfo *o = ci->getPort(id_O);
                 if (!o)
                     o = ci->getPort(id_O5);
                 if (!o)
                     o = ci->getPort(id_O6);
-                if (o != nullptr && !o->users.empty())
+                if (has_fabric_o5_user(o))
                     pinned_outmux_locs.insert(pos);
             } else if (btype == BEL_6LUT && ci->type == id_LUT6_2) {
                 NetInfo *o5 = ci->getPort(id_O5);
-                if (o5 != nullptr && !o5->users.empty())
+                if (has_fabric_o5_user(o5))
                     pinned_outmux_locs.insert(pos);
             }
         }
@@ -488,8 +515,17 @@ void XC7Packer::pack_carries()
             if (s->name == gnd_net) {
                 co_ext = di;
             } else {
-                co_ext = create_internal_net(muxcy->name, "$co_lut", false);
-                const std::string lut_name = muxcy->name.str(ctx) + "$co_lut";
+                std::string suffix = "$co_lut";
+                std::string net_name = muxcy->name.str(ctx) + "$intnet$" + suffix;
+                std::string lut_name = muxcy->name.str(ctx) + suffix;
+                int uniq = 0;
+                while (ctx->nets.count(ctx->id(net_name)) || ctx->cells.count(ctx->id(lut_name))) {
+                    ++uniq;
+                    suffix = "$co_lut$" + std::to_string(uniq);
+                    net_name = muxcy->name.str(ctx) + "$intnet$" + suffix;
+                    lut_name = muxcy->name.str(ctx) + suffix;
+                }
+                co_ext = ctx->createNet(ctx->id(net_name));
                 if (s->name == vcc_net) {
                     create_lut(lut_name, {sum}, co_ext, Property(0b01, 2)); // ~sum
                 } else if (di->name == gnd_net || di == s) {
@@ -568,7 +604,7 @@ void XC7Packer::pack_carries()
             if (muxcy == nullptr)
                 break;
         }
-        // If a mid-chain CO[0..2] has an external load at a position whose output mux is already
+        // If a mid-chain CO[0..3] has an external load at a position whose output mux is already
         // occupied by a constrained slice user, split the chain here so the tap feeds out cleanly
         // via a dummy feed-out stage instead of failing xc7_logic_tile_valid().
         if (carry_co_out && !pinned_outmux_locs.empty()) {
@@ -578,8 +614,6 @@ void XC7Packer::pack_carries()
             if (split_ref_bel != BelId()) {
                 for (int i = 0; i + 1 < int(group.muxcys.size()); i++) {
                     int z = i % 4;
-                    if (z == 3)
-                        continue;
                     NetInfo *co = group.muxcys.at(i)->getPort(id_O);
                     if (co == nullptr)
                         continue;
