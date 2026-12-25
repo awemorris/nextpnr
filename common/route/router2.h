@@ -80,7 +80,8 @@ struct Router2Cfg
     int join_rule_patience = 10;
 
     // Automatic bounded timing-driven ripup iterations once routing is legal
-    // when timing_driven is active and WNS < 0 (0 disables unless --tmg-ripup).
+    // when timing_driven is active and any arc has slack below the positive
+    // target margin (max(2 * delay_epsilon, 0.25 ns)) (0 disables unless --tmg-ripup).
     int auto_tmg_ripup_iters = 0;
 
     // Bound on bounding-box growth for congested nets; 0 = unbounded (the

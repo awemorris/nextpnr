@@ -93,7 +93,7 @@ po::options_description XilinxImpl::getUArchOptions()
     specific.add_options()("carry-both-slices", po::value<std::string>(),
                            "1: a carry chain may use either slice of a logic tile (on with preplaced=)");
     specific.add_options()("join-rule", po::value<std::string>(),
-                           "off (default)/on: critical arcs join an existing net branch only within a delay budget");
+                           "off (default)/on: charge critical arcs a delay-weighted preference cost when joining an existing net branch");
     specific.add_options()("auto-tmg-ripup", po::value<std::string>(),
                            "on (default, 20 iters; 10 on >150k cells), off/0, or N: bounded monotonic timing-driven ripup after legal routing");
     specific.add_options()("arc-delays", po::value<std::string>(),
@@ -1275,8 +1275,16 @@ void XilinxImpl::configureRouter2(Router2Cfg &cfg)
             cfg.auto_tmg_ripup_iters = 0;
         else if (v == "on")
             cfg.auto_tmg_ripup_iters = (ctx->cells.size() > 150000) ? 10 : 20;
-        else
-            cfg.auto_tmg_ripup_iters = std::max(0, std::atoi(v.c_str()));
+        else {
+            char *end = nullptr;
+            errno = 0;
+            long val = std::strtol(v.c_str(), &end, 10);
+            if (end == v.c_str() || *end != '\0' || errno == ERANGE || val < 0 ||
+                val > std::numeric_limits<int>::max())
+                log_error("Invalid -o auto-tmg-ripup value '%s': expected on, off, or non-negative integer.\n",
+                          v.c_str());
+            cfg.auto_tmg_ripup_iters = int(val);
+        }
     }
 }
 
