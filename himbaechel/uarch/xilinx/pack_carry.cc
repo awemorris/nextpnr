@@ -275,6 +275,163 @@ void XC7Packer::pack_carries()
 
     split_carry4s();
     tie_open_carry_inputs();
+
+    // Index BEL-pinned slice users so carry packing avoids X-input and OUTMUX conflicts
+    // on constrained carry slices and falls back to feedthrough LUTs / feed-out stages.
+    dict<Loc, std::vector<CellInfo *>> pinned_x_cells;
+    dict<Loc, std::vector<CellInfo *>> pinned_local_drivers;
+    pool<Loc> pinned_outmux_locs;
+    for (auto &cell : ctx->cells) {
+        CellInfo *ci = cell.second.get();
+        if (ci->type == id_CARRY4 || ci->type == id_MUXCY || ci->type == id_XORCY)
+            continue;
+        if (!ci->attrs.count(id_BEL))
+            continue;
+        BelId bel = ctx->getBelByNameStr(ci->attrs.at(id_BEL).as_string());
+        if (bel == BelId() || !uarch->is_logic_tile(bel))
+            continue;
+        Loc loc = ctx->getBelLocation(bel);
+        int eighth = loc.z >> 4;
+        int btype = loc.z & 0xF;
+        Loc pos(loc.x, loc.y, eighth);
+        if (btype == BEL_FF || btype == BEL_FF2) {
+            pinned_x_cells[pos].push_back(ci);
+            if (btype == BEL_FF2) {
+                NetInfo *q = ci->getPort(id_Q);
+                if (q != nullptr && !q->users.empty())
+                    pinned_outmux_locs.insert(pos);
+            }
+        } else if (btype == BEL_F7MUX) {
+            pinned_x_cells[pos].push_back(ci);
+            pinned_local_drivers[pos].push_back(ci);
+            NetInfo *out = ci->getPort(id_O);
+            if (!out)
+                out = ci->getPort(id_OUT);
+            if (out != nullptr && !out->users.empty())
+                pinned_outmux_locs.insert(pos);
+        } else if (btype == BEL_F8MUX) {
+            Loc f8_pos(loc.x, loc.y, eighth + 1);
+            pinned_x_cells[f8_pos].push_back(ci);
+            pinned_local_drivers[f8_pos].push_back(ci);
+            NetInfo *out = ci->getPort(id_O);
+            if (!out)
+                out = ci->getPort(id_OUT);
+            if (out != nullptr && !out->users.empty())
+                pinned_outmux_locs.insert(f8_pos);
+        } else if (btype == BEL_5LUT || btype == BEL_6LUT) {
+            pinned_local_drivers[pos].push_back(ci);
+            std::string tname = ci->type.str(ctx);
+            bool is_mem_or_srl = tname.find("RAM") != std::string::npos || tname.find("SRL") != std::string::npos;
+            if (is_mem_or_srl)
+                pinned_x_cells[pos].push_back(ci);
+            if (btype == BEL_5LUT && !is_mem_or_srl) {
+                NetInfo *o = ci->getPort(id_O);
+                if (!o)
+                    o = ci->getPort(id_O5);
+                if (!o)
+                    o = ci->getPort(id_O6);
+                if (o != nullptr && !o->users.empty())
+                    pinned_outmux_locs.insert(pos);
+            } else if (btype == BEL_6LUT && ci->type == id_LUT6_2) {
+                NetInfo *o5 = ci->getPort(id_O5);
+                if (o5 != nullptr && !o5->users.empty())
+                    pinned_outmux_locs.insert(pos);
+            }
+        }
+    }
+
+    auto carry4_bel_at_offset = [&](BelId ref_bel, int ref_block, int target_block) -> BelId {
+        if (ref_bel == BelId())
+            return BelId();
+        if (target_block == ref_block)
+            return ref_bel;
+        if (uarch->carry_chains_in_both_slices()) {
+            BelId bel = ref_bel;
+            int delta = target_block - ref_block;
+            bool up = delta > 0;
+            for (int k = 0; k < std::abs(delta) && bel != BelId(); k++)
+                bel = uarch->carry4_next(bel, up);
+            return bel;
+        }
+        auto constr_y_of = [](int b) { return -(b + b / 25); };
+        Loc loc = ctx->getBelLocation(ref_bel);
+        loc.y += constr_y_of(target_block) - constr_y_of(ref_block);
+        loc.z = BEL_CARRY4;
+        return ctx->getBelByLocation(loc);
+    };
+
+    auto resolve_group_ref_bel = [&](const CarryGroup &grp, BelId &ref_bel, int &ref_block) {
+        ref_bel = BelId();
+        ref_block = 0;
+        for (int i = 0; i < int(grp.muxcys.size()); i += 4) {
+            auto fnd = placed_carry4_of_muxcy.find(grp.muxcys.at(i)->name);
+            if (fnd == placed_carry4_of_muxcy.end())
+                continue;
+            BelId bel = ctx->getBelByNameStr(fnd->second.second);
+            if (bel != BelId()) {
+                ref_bel = bel;
+                ref_block = i / 4;
+                return;
+            }
+        }
+    };
+
+    auto is_pos_outmux_occupied = [&](BelId c4_bel, int z) -> bool {
+        if (c4_bel == BelId())
+            return false;
+        Loc loc = ctx->getBelLocation(c4_bel);
+        int half = (loc.z >> 4) >= 4 ? 1 : 0;
+        return pinned_outmux_locs.count(Loc(loc.x, loc.y, half * 4 + z)) != 0;
+    };
+
+    auto is_pos_x_conflicting = [&](BelId c4_bel, int z, NetInfo *di_net, NetInfo *o_net, NetInfo *co_net) -> bool {
+        if (c4_bel == BelId())
+            return false;
+        Loc loc = ctx->getBelLocation(c4_bel);
+        int half = (loc.z >> 4) >= 4 ? 1 : 0;
+        Loc pos(loc.x, loc.y, half * 4 + z);
+        auto fnd = pinned_x_cells.find(pos);
+        if (fnd == pinned_x_cells.end())
+            return false;
+        auto local_fnd = pinned_local_drivers.find(pos);
+        for (CellInfo *pc : fnd->second) {
+            BelId pbel = ctx->getBelByNameStr(pc->attrs.at(id_BEL).as_string());
+            int btype = ctx->getBelLocation(pbel).z & 0xF;
+            if (btype == BEL_FF || btype == BEL_FF2) {
+                NetInfo *d = pc->getPort(id_D);
+                if (d == nullptr || d == di_net)
+                    continue;
+                if (btype == BEL_FF && (d == o_net || d == co_net))
+                    continue;
+                bool locally_driven = false;
+                if (d->driver.cell != nullptr && local_fnd != pinned_local_drivers.end()) {
+                    for (CellInfo *drv : local_fnd->second) {
+                        if (drv != d->driver.cell)
+                            continue;
+                        int dbtype = ctx->getBelLocation(ctx->getBelByNameStr(drv->attrs.at(id_BEL).as_string())).z &
+                                     0xF;
+                        if (btype == BEL_FF || dbtype == BEL_5LUT) {
+                            locally_driven = true;
+                            break;
+                        }
+                    }
+                }
+                if (!locally_driven)
+                    return true;
+            } else if (btype == BEL_F7MUX || btype == BEL_F8MUX) {
+                NetInfo *sel = pc->getPort(id_S);
+                if (!sel)
+                    sel = pc->getPort(id_S0);
+                if (sel != nullptr && sel != di_net)
+                    return true;
+            } else {
+                // Pinned SLICEM memory/SRL LUT uses X input
+                return true;
+            }
+        }
+        return false;
+    };
+
     std::vector<CellInfo *> root_muxcys;
     // Find MUXCYs
     for (auto &cell : ctx->cells) {
@@ -291,7 +448,8 @@ void XC7Packer::pack_carries()
     pool<IdString> processed_muxcys;
     std::vector<CarryGroup> groups;
     int muxcy_count = 0, xorcy_count = 0;
-    for (auto root : root_muxcys) {
+    for (size_t ri = 0; ri < root_muxcys.size(); ri++) {
+        CellInfo *root = root_muxcys.at(ri);
         CarryGroup group;
 
         CellInfo *muxcy = root;
@@ -332,6 +490,48 @@ void XC7Packer::pack_carries()
             if (muxcy == nullptr)
                 break;
         }
+        // If a mid-chain CO[0..2] has an external load at a position whose output mux is already
+        // occupied by a constrained slice user, split the chain here so the tap feeds out cleanly
+        // via a dummy feed-out stage instead of failing xc7_logic_tile_valid().
+        if (carry_co_out && !pinned_outmux_locs.empty()) {
+            BelId split_ref_bel;
+            int split_ref_block = 0;
+            resolve_group_ref_bel(group, split_ref_bel, split_ref_block);
+            if (split_ref_bel != BelId()) {
+                for (int i = 0; i + 1 < int(group.muxcys.size()); i++) {
+                    int z = i % 4;
+                    if (z == 3)
+                        continue;
+                    NetInfo *co = group.muxcys.at(i)->getPort(id_O);
+                    if (co == nullptr)
+                        continue;
+                    CellInfo *next_m = group.muxcys.at(i + 1);
+                    CellInfo *next_x = group.xorcys.at(i + 1);
+                    bool has_ext = false;
+                    for (auto &usr : co->users) {
+                        if ((usr.cell == next_m && usr.port == id_CI) || (usr.cell == next_x && usr.port == id_CI))
+                            continue;
+                        has_ext = true;
+                        break;
+                    }
+                    if (!has_ext)
+                        continue;
+                    BelId c4_bel = carry4_bel_at_offset(split_ref_bel, split_ref_block, i / 4);
+                    if (is_pos_outmux_occupied(c4_bel, z)) {
+                        for (int j = i + 1; j < int(group.muxcys.size()); j++) {
+                            --muxcy_count;
+                            if (group.xorcys.at(j) != nullptr)
+                                --xorcy_count;
+                        }
+                        root_muxcys.push_back(next_m);
+                        group.muxcys.resize(i + 1);
+                        group.xorcys.resize(i + 1);
+                        mux_ci = co;
+                        break;
+                    }
+                }
+            }
+        }
         if (mux_ci != nullptr) {
             if (mux_ci->users.entries() == 1 && (*mux_ci->users.begin()).cell->type == id_XORCY &&
                 (*mux_ci->users.begin()).port == id_CI) {
@@ -346,9 +546,16 @@ void XC7Packer::pack_carries()
                 CellInfo *last_xorcy = group.xorcys.back();
                 NetInfo *last_sum = last_xorcy ? last_xorcy->getPort(id_O) : nullptr;
                 const bool last_sum_used = last_sum != nullptr && !last_sum->users.empty();
-                // With carry_co_out, if the last position's sum O[z] is unused, the carry net can leave
-                // directly through CARRY4 CO[z] without a dummy feed-out stage.
-                if (!carry_co_out || last_sum_used) {
+                BelId grp_ref_bel;
+                int grp_ref_block = 0;
+                resolve_group_ref_bel(group, grp_ref_bel, grp_ref_block);
+                const int last_idx = int(group.muxcys.size()) - 1;
+                BelId last_c4_bel = carry4_bel_at_offset(grp_ref_bel, grp_ref_block, last_idx / 4);
+                const bool last_outmux_occupied = is_pos_outmux_occupied(last_c4_bel, last_idx % 4);
+                // With carry_co_out, if the last position's sum O[z] is unused and its output mux is not
+                // already occupied by a constrained slice user, the carry net can leave directly through
+                // CARRY4 CO[z] without a dummy feed-out stage.
+                if (!carry_co_out || last_sum_used || last_outmux_occupied) {
                     // Users other than a MUXCY
                     // Feed out with a zero-driving LUT and a XORCY
                     // (creating a zero-driver using Vcc and an inverter for now...)
@@ -391,8 +598,12 @@ void XC7Packer::pack_carries()
         std::vector<CellInfo *> carry4s;
         // (index in carry4s, BEL) of each CARRY4 the netlist placed
         std::vector<std::pair<int, std::string>> placed_carry4s;
+        BelId grp_ref_bel;
+        int grp_ref_block = 0;
+        resolve_group_ref_bel(grp, grp_ref_bel, grp_ref_block);
         for (int i = 0; i < int(grp.muxcys.size()); i++) {
             int z = i % 4;
+            BelId cur_c4_bel = carry4_bel_at_offset(grp_ref_bel, grp_ref_block, i / 4);
             CellInfo *muxcy = grp.muxcys.at(i), *xorcy = grp.xorcys.at(i);
             auto placed = placed_carry4_of_muxcy.find(muxcy->name);
             const bool muxcy_starts_a_placed_carry4 = placed != placed_carry4_of_muxcy.end();
@@ -533,14 +744,19 @@ void XC7Packer::pack_carries()
                     }
                 }
             }
-            // A DI with no LUT beside the S LUT takes the bypass pin unless it is a constant (LUT INIT)
-            // or position 0's bypass pin carries CYINIT: then it consumes no LUT input in the budget.
+            // A DI with no LUT beside the S LUT takes the bypass pin unless it is a constant (LUT INIT),
+            // position 0's bypass pin carries CYINIT, or a constrained cell in this slice already requires
+            // the X input for a different net: then it consumes no LUT input in the budget.
             const bool di_is_constant = c4_di != nullptr && (c4_di->name == gnd_net || c4_di->name == vcc_net);
             NetInfo *cyinit = (z == 0) ? c4->getPort(id_CYINIT) : nullptr;
             const bool bypass_pin_is_cyinit = cyinit != nullptr && cyinit != c4_di;
+            const bool bypass_pin_blocked =
+                    bypass_pin_is_cyinit ||
+                    is_pos_x_conflicting(cur_c4_bel, z, c4_di, c4->getPort(ctx->idf("O[%d]", z)),
+                                         c4->getPort(ctx->idf("CO[%d]", z)));
             const bool di_takes_bypass =
-                    c4_di != nullptr && di_bypass_allowed && !di_is_constant && !bypass_pin_is_cyinit;
-            const bool di_can_bypass_any = c4_di == nullptr || (di_bypass_allowed && !bypass_pin_is_cyinit);
+                    c4_di != nullptr && di_bypass_allowed && !di_is_constant && !bypass_pin_blocked;
+            const bool di_can_bypass_any = c4_di == nullptr || (di_bypass_allowed && !bypass_pin_blocked);
             bool di_forced_bypass = false;
             if (s_dup_source) {
                 pool<IdString> shared_inputs = unique_lut_inputs;

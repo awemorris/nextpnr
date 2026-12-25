@@ -1581,6 +1581,196 @@ TEST_F(XilinxPackTest, carry_co_out_exposes_unused_sum_position)
     EXPECT_EQ(co1->driver.cell, packed);
 }
 
+// assign_cell_tags() populates cout_sigs for both unbracketed (CO0..CO3) and bracketed (CO[0]..CO[3])
+// CARRY4 ports, and xc7_logic_tile_valid() catches output-mux conflicts between exposed CO[1] and a 5FF.
+TEST_F(XilinxPackTest, carry_co_out_populated_in_tags_and_catches_outmux_conflict)
+{
+    XC7Packer p(ctx, xil);
+    p.pack_constants();
+    make_carry4_chain(ctx, p, 1);
+    CellInfo *c0 = ctx->cells.at(ctx->id("c0")).get();
+    c0->disconnectPort(ctx->id("O[1]"));
+    NetInfo *co1 = ctx->createNet(ctx->id("co1_tap"));
+    c0->connectPort(ctx->id("CO[1]"), co1);
+    CellInfo *sink = ctx->createCell(ctx->id("tap_sink"), id_LUT1);
+    sink->params[id_INIT] = Property(0b10, 2);
+    sink->addInput(id_I0);
+    sink->addOutput(id_O);
+    sink->connectPort(id_I0, co1);
+    sink->connectPort(id_O, ctx->createNet(ctx->id("tap_o")));
+
+    p.pack_carries();
+    CellInfo *packed = nullptr;
+    for (auto &cell : ctx->cells)
+        if (cell.second->type == id_CARRY4)
+            packed = cell.second.get();
+    ASSERT_NE(packed, nullptr);
+
+    // Add a 5FF whose Q is used (claims position 1's OUTMUX) and a raw bracketed CARRY4 for tag check
+    CellInfo *ff5 = ctx->createCell(ctx->id("conflict_ff5"), id_SLICE_FFX);
+    ff5->addInput(id_CK);
+    ff5->addInput(id_D);
+    ff5->addOutput(id_Q);
+    ff5->connectPort(id_CK, ctx->createNet(ctx->id("clk")));
+    ff5->connectPort(id_D, ctx->createNet(ctx->id("ff5_d")));
+    NetInfo *ff5_q = ctx->createNet(ctx->id("ff5_q"));
+    ff5->connectPort(id_Q, ff5_q);
+    CellInfo *ff5_sink = ctx->createCell(ctx->id("ff5_sink"), id_LUT1);
+    ff5_sink->addInput(id_I0);
+    ff5_sink->connectPort(id_I0, ff5_q);
+
+    CellInfo *raw_c4 = p.create_cell(id_CARRY4, ctx->id("raw_bracketed_c4"));
+    NetInfo *raw_co1 = ctx->createNet(ctx->id("raw_co1"));
+    raw_c4->connectPort(ctx->id("CO[1]"), raw_co1);
+
+    ctx->assignArchInfo();
+    xil->assign_cell_tags();
+    xil->cell_tags_set = true;
+
+    EXPECT_EQ(xil->get_tags(packed)->carry.cout_sigs[1], co1);
+    EXPECT_EQ(xil->get_tags(raw_c4)->carry.cout_sigs[1], raw_co1);
+
+    // Find a logic tile CARRY4 bel and its same-slice position-1 5FF bel
+    BelId c4_bel, ff5_bel;
+    for (BelId bel : ctx->getBels()) {
+        if (ctx->getBelType(bel) == id_CARRY4 && xil->is_logic_tile(bel)) {
+            Loc l = ctx->getBelLocation(bel);
+            int half = (l.z >> 4) >= 4 ? 1 : 0;
+            Loc fl(l.x, l.y, ((half * 4 + 1) << 4) | BEL_FF2);
+            BelId cand = ctx->getBelByLocation(fl);
+            if (cand != BelId()) {
+                c4_bel = bel;
+                ff5_bel = cand;
+                break;
+            }
+        }
+    }
+    ASSERT_NE(c4_bel, BelId());
+    ASSERT_NE(ff5_bel, BelId());
+
+    ctx->bindBel(c4_bel, packed, STRENGTH_WEAK);
+    EXPECT_TRUE(ctx->isBelLocationValid(c4_bel));
+    ctx->bindBel(ff5_bel, ff5, STRENGTH_WEAK);
+    EXPECT_FALSE(ctx->isBelLocationValid(c4_bel));
+}
+
+// When a constrained site user in a BEL-pinned carry slice already requires the X input for a
+// different net, pack_carries() falls back to a DI feedthrough LUT instead of DI_BYPASS.
+TEST_F(XilinxPackTest, carry_di_bypass_falls_back_when_x_pin_is_constrained)
+{
+    XC7Packer p(ctx, xil);
+    p.pack_constants();
+    make_carry4_chain(ctx, p, 1);
+
+    BelId c4_bel, ff1_bel;
+    for (BelId bel : ctx->getBels()) {
+        if (ctx->getBelType(bel) == id_CARRY4 && xil->is_logic_tile(bel)) {
+            Loc l = ctx->getBelLocation(bel);
+            int half = (l.z >> 4) >= 4 ? 1 : 0;
+            Loc fl(l.x, l.y, ((half * 4 + 1) << 4) | BEL_FF);
+            BelId cand = ctx->getBelByLocation(fl);
+            if (cand != BelId()) {
+                c4_bel = bel;
+                ff1_bel = cand;
+                break;
+            }
+        }
+    }
+    ASSERT_NE(c4_bel, BelId());
+    ASSERT_NE(ff1_bel, BelId());
+
+    CellInfo *c0 = ctx->cells.at(ctx->id("c0")).get();
+    c0->attrs[id_BEL] = ctx->getBelName(c4_bel).str(ctx);
+
+    // Constrained indirect FF at position 1 using BX for a different net than DI[1]
+    CellInfo *ff = ctx->createCell(ctx->id("pinned_ff1"), id_FDRE);
+    ff->addInput(id_C);
+    ff->addInput(id_CE);
+    ff->addInput(id_D);
+    ff->addInput(id_R);
+    ff->addOutput(id_Q);
+    ff->connectPort(id_D, ctx->createNet(ctx->id("other_x_net")));
+    ff->attrs[id_BEL] = ctx->getBelName(ff1_bel).str(ctx);
+
+    p.pack_carries();
+    ASSERT_TRUE(ctx->cells.count(ctx->id("c0")));
+    const CellInfo *packed = ctx->cells.at(ctx->id("c0")).get();
+    int bypass_mask = int_or_default(packed->params, ctx->id("DI_BYPASS"), 0);
+    // Position 1 must NOT use DI_BYPASS because pinned_ff1 occupies BX; positions 2 and 3 still bypass.
+    EXPECT_EQ(bypass_mask & (1 << 1), 0);
+    EXPECT_NE(bypass_mask & (1 << 2), 0);
+    EXPECT_NE(bypass_mask & (1 << 3), 0);
+}
+
+// When a constrained site user occupies position 1's output mux in a BEL-pinned carry slice,
+// pack_carries() retains the dummy feed-out stage instead of exposing CO[1] directly.
+TEST_F(XilinxPackTest, carry_co_out_falls_back_to_feedout_when_outmux_is_constrained)
+{
+    XC7Packer p(ctx, xil);
+    p.pack_constants();
+
+    BelId c4_bel, ff5_bel;
+    for (BelId bel : ctx->getBels()) {
+        if (ctx->getBelType(bel) == id_CARRY4 && xil->is_logic_tile(bel)) {
+            Loc l = ctx->getBelLocation(bel);
+            int half = (l.z >> 4) >= 4 ? 1 : 0;
+            Loc fl(l.x, l.y, ((half * 4 + 1) << 4) | BEL_FF2);
+            BelId cand = ctx->getBelByLocation(fl);
+            if (cand != BelId()) {
+                c4_bel = bel;
+                ff5_bel = cand;
+                break;
+            }
+        }
+    }
+    ASSERT_NE(c4_bel, BelId());
+    ASSERT_NE(ff5_bel, BelId());
+
+    // Build a 2-bit carry chain ending at position 1 with O[1] unused and CO[1] driving a fabric LUT
+    NetInfo *cin = ctx->createNet(ctx->id("cin"));
+    NetInfo *co0 = ctx->createNet(ctx->id("co0"));
+    NetInfo *co1 = ctx->createNet(ctx->id("co1_fabric"));
+    CellInfo *c4 = p.create_cell(id_CARRY4, ctx->id("c_pinned"));
+    c4->attrs[id_BEL] = ctx->getBelName(c4_bel).str(ctx);
+    c4->connectPort(id_CYINIT, cin);
+    for (int i = 0; i < 4; i++) {
+        c4->connectPort(ctx->idf("S[%d]", i), ctx->createNet(ctx->idf("s%d", i)));
+        c4->connectPort(ctx->idf("DI[%d]", i), ctx->createNet(ctx->idf("di%d", i)));
+    }
+    c4->connectPort(ctx->id("O[0]"), ctx->createNet(ctx->id("o0")));
+    c4->connectPort(ctx->id("CO[0]"), co0);
+    c4->connectPort(ctx->id("CO[1]"), co1);
+
+    CellInfo *sink = ctx->createCell(ctx->id("co1_sink"), id_LUT1);
+    sink->params[id_INIT] = Property(0b10, 2);
+    sink->addInput(id_I0);
+    sink->addOutput(id_O);
+    sink->connectPort(id_I0, co1);
+    sink->connectPort(id_O, ctx->createNet(ctx->id("sink_o")));
+
+    // Constrained 5FF at position 1 whose Q is used -> occupies position 1's OUTMUX
+    CellInfo *ff5 = ctx->createCell(ctx->id("pinned_ff5"), id_FDRE);
+    ff5->addInput(id_C);
+    ff5->addInput(id_CE);
+    ff5->addInput(id_D);
+    ff5->addInput(id_R);
+    ff5->addOutput(id_Q);
+    NetInfo *ff5_q = ctx->createNet(ctx->id("pinned_ff5_q"));
+    ff5->connectPort(id_Q, ff5_q);
+    ff5->attrs[id_BEL] = ctx->getBelName(ff5_bel).str(ctx);
+    CellInfo *ff5_sink = ctx->createCell(ctx->id("ff5_sink"), id_LUT1);
+    ff5_sink->addInput(id_I0);
+    ff5_sink->connectPort(id_I0, ff5_q);
+
+    p.pack_carries();
+    ASSERT_TRUE(ctx->cells.count(ctx->id("c_pinned")));
+    const CellInfo *packed = ctx->cells.at(ctx->id("c_pinned")).get();
+    // Because position 1's OUTMUX is occupied by pinned_ff5, CO1 must NOT be exposed directly;
+    // the chain must split and feed co1_fabric out through a dummy feed-out stage (O2).
+    EXPECT_EQ(packed->getPort(ctx->id("CO1")), nullptr);
+    EXPECT_EQ(packed->getPort(ctx->id("O2")), co1);
+}
+
 // ---------------------------------------------------------------------------
 // Replication of a flip-flop whose sinks the placement spread apart (replicate.cc)
 

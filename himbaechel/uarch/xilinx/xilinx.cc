@@ -2132,9 +2132,18 @@ void XilinxImpl::assign_cell_tags()
             ct.mux.sel = ci->getPort(id_S0);
             ct.mux.out = ci->getPort(id_OUT);
         } else if (ci->type == id_CARRY4) {
+            auto carry_port = [&](const char *prefix, int i) -> NetInfo * {
+                NetInfo *net = ci->getPort(ctx->idf("%s%d", prefix, i));
+                if (net == nullptr) {
+                    IdString bracketed = existing_id(ctx, stringf("%s[%d]", prefix, i));
+                    if (bracketed != IdString())
+                        net = ci->getPort(bracketed);
+                }
+                return net;
+            };
             for (int i = 0; i < 4; i++) {
-                ct.carry.out_sigs[i] = ci->getPort(ctx->idf("O%d", i));
-                ct.carry.cout_sigs[i] = ci->getPort(ctx->idf("CO%d", i));
+                ct.carry.out_sigs[i] = carry_port("O", i);
+                ct.carry.cout_sigs[i] = carry_port("CO", i);
                 ct.carry.x_sigs[i] = nullptr;
             }
             ct.carry.x_sigs[0] = ci->getPort(id_CYINIT);
@@ -2142,7 +2151,7 @@ void XilinxImpl::assign_cell_tags()
             const int di_bypass = id_di_bypass == IdString() ? 0 : int_or_default(ci->params, id_di_bypass, 0);
             for (int i = 0; i < 4; i++) {
                 if (di_bypass & (1 << i))
-                    ct.carry.x_sigs[i] = ci->getPort(ctx->idf("DI%d", i));
+                    ct.carry.x_sigs[i] = carry_port("DI", i);
             }
         } else if (ci->type == id_RAMB18E1_RAMB18E1 || ci->type == id_RAMB36E1_RAMB36E1) {
             bool read_sdp = ((ci->type == id_RAMB18E1_RAMB18E1 &&
