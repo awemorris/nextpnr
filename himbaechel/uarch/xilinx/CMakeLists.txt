@@ -44,6 +44,7 @@ set(TEST_SOURCES
     tests/pip_delay_test.cc
     tests/predict_delay_test.cc
     tests/site_pin_delay_test.cc
+    tests/timing_opt_passes_test.cc
     tests/xdc_test.cc
 )
 
