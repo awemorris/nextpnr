@@ -1276,6 +1276,14 @@ void XilinxImpl::configurePlacerHeap(PlacerHeapCfg &cfg)
     cfg.spread_scale_x =
             ctx->args.options.count("spread-scale-x") ? std::atoi(ctx->args.options.at("spread-scale-x").as<std::string>().c_str()) : 2;
     cfg.spread_scale_y = 1;
+    const std::string cs_opt = ctx->args.options.count("congestion-spread")
+                                       ? ctx->args.options.at("congestion-spread").as<std::string>()
+                                       : "";
+    if (cs_opt == "on" || cs_opt == "1") {
+        cfg.congestionSpread = true;
+    } else if (cs_opt == "off" || cs_opt == "0") {
+        cfg.congestionSpread = false;
+    }
     if (cfg.timing_driven) {
         if (ctx->args.options.count("heap-arc-weight"))
             cfg.arcWeight = std::atof(ctx->args.options.at("heap-arc-weight").as<std::string>().c_str());
@@ -1287,12 +1295,7 @@ void XilinxImpl::configurePlacerHeap(PlacerHeapCfg &cfg)
         // spreading relieves hot tiles during HeAP.  On near-full chips (>= 55% LUTs), halving
         // hot-tile spreader capacity drops total spreader capacity below actual demand and causes
         // legalisation thrashing, so keep congestionSpread off unless explicitly requested.
-        const std::string cs_opt = ctx->args.options.count("congestion-spread")
-                                           ? ctx->args.options.at("congestion-spread").as<std::string>()
-                                           : "";
-        if (cs_opt == "on" || cs_opt == "1") {
-            cfg.congestionSpread = true;
-        } else if (cs_opt != "off" && cs_opt != "0" && cfg.arcWeight > 0.0 && ctx->cells.size() > 25000) {
+        if (cs_opt.empty() && cfg.arcWeight > 0.0 && ctx->cells.size() > 25000) {
             int64_t lut_cells = 0, total_lut6_bels = 0;
             for (const auto &cell : ctx->cells)
                 if (cell.second->type == id_SLICE_LUTX)
