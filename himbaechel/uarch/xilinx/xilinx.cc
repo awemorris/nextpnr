@@ -92,6 +92,11 @@ po::options_description XilinxImpl::getUArchOptions()
                            "build (scripts/routing_dump.py from that build's --write JSON), packer-made cells included");
     specific.add_options()("carry-both-slices", po::value<std::string>(),
                            "1: a carry chain may use either slice of a logic tile (on with preplaced=)");
+    specific.add_options()("timing-move", po::value<std::string>(),
+                           "on (default when timing-driven), off/0, or R[,N]: post-place critical-path cell/cluster "
+                           "mover searching radius R tiles for up to N rounds");
+    specific.add_options()("timing-move-margin", po::value<std::string>(),
+                           "slack margin above WNS in ns for cells considered by -o timing-move (default 1.0)");
     specific.add_options()("lut-collapse", po::value<std::string>(),
                            "on (default when timing-driven)/off: absorb/bypass critical predecessor LUTs and unfold "
                            "critical FF CE muxes via exact truth-table transformations");
@@ -1246,6 +1251,7 @@ void XilinxImpl::postPlace()
     const bool huge_design = (ctx->cells.size() > 150000);
     const int wave1_dup_budget = huge_design ? 1024 : std::max(640, int(ctx->cells.size() / 60));
     collapse_critical_luts(huge_design ? 10 : 16, wave1_dup_budget);
+    timing_move();
     replicate_merged_ffs();
     fixup_placement();
     ctx->assignArchInfo();

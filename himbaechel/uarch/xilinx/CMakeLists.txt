@@ -23,6 +23,7 @@ set(SOURCES
     pins.h
     replicate.cc
     sparse_refine.cc
+    timing_move.cc
     xdc.cc
     xilinx.cc
     xilinx.h
