@@ -92,6 +92,9 @@ po::options_description XilinxImpl::getUArchOptions()
                            "build (scripts/routing_dump.py from that build's --write JSON), packer-made cells included");
     specific.add_options()("carry-both-slices", po::value<std::string>(),
                            "1: a carry chain may use either slice of a logic tile (on with preplaced=)");
+    specific.add_options()("lut-collapse", po::value<std::string>(),
+                           "on (default when timing-driven)/off: absorb/bypass critical predecessor LUTs and unfold "
+                           "critical FF CE muxes via exact truth-table transformations");
     specific.add_options()("arc-delays", po::value<std::string>(),
                            "after routing, write each connection's routed delay and setup slack to this file");
     specific.add_options()("place-metrics", po::value<std::string>(),
@@ -1240,6 +1243,9 @@ void XilinxImpl::postPlace()
         }
     }
     refine_sparse_bels(1500);
+    const bool huge_design = (ctx->cells.size() > 150000);
+    const int wave1_dup_budget = huge_design ? 1024 : std::max(640, int(ctx->cells.size() / 60));
+    collapse_critical_luts(huge_design ? 10 : 16, wave1_dup_budget);
     replicate_merged_ffs();
     fixup_placement();
     ctx->assignArchInfo();
