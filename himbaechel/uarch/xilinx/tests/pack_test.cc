@@ -1771,6 +1771,53 @@ TEST_F(XilinxPackTest, carry_co_out_falls_back_to_feedout_when_outmux_is_constra
     EXPECT_EQ(packed->getPort(ctx->id("O2")), co1);
 }
 
+// When both O[k] and CO[k] of a mid-chain carry bit have external fabric loads,
+// the external CO[k] tap is recomputed via LUT3 (CO = S ? ~O : DI) so the carry
+// spine stays unbroken in a single CARRY4 chain.
+TEST_F(XilinxPackTest, carry_mid_chain_co_tap_recomputed_keeps_chain_unbroken)
+{
+    XC7Packer p(ctx, xil);
+    p.pack_constants();
+    make_carry4_chain(ctx, p, 2);
+    CellInfo *c0 = ctx->cells.at(ctx->id("c0")).get();
+    // Attach an external fabric reader to O[1] (so O[1] is used) AND to CO[1]
+    NetInfo *o1 = c0->getPort(ctx->id("O[1]"));
+    ASSERT_NE(o1, nullptr);
+    CellInfo *sum_sink = ctx->createCell(ctx->id("sum1_sink"), id_LUT1);
+    sum_sink->params[id_INIT] = Property(0b10, 2);
+    sum_sink->addInput(id_I0);
+    sum_sink->addOutput(id_O);
+    sum_sink->connectPort(id_I0, o1);
+    sum_sink->connectPort(id_O, ctx->createNet(ctx->id("sum1_o")));
+
+    NetInfo *co1 = ctx->createNet(ctx->id("co1_mid_tap"));
+    c0->connectPort(ctx->id("CO[1]"), co1);
+    CellInfo *co_sink = ctx->createCell(ctx->id("co1_sink"), id_LUT1);
+    co_sink->params[id_INIT] = Property(0b10, 2);
+    co_sink->addInput(id_I0);
+    co_sink->addOutput(id_O);
+    co_sink->connectPort(id_I0, co1);
+    co_sink->connectPort(id_O, ctx->createNet(ctx->id("co1_o")));
+
+    p.pack_carries();
+
+    // Must remain a single unbroken 2-CARRY4 chain (same cluster)
+    std::vector<CellInfo *> c4s;
+    for (auto &cell : ctx->cells)
+        if (cell.second->type == id_CARRY4)
+            c4s.push_back(cell.second.get());
+    ASSERT_EQ(c4s.size(), 2u);
+    EXPECT_NE(c4s[0]->cluster, ClusterId());
+    EXPECT_EQ(c4s[0]->cluster, c4s[1]->cluster);
+
+    // External CO[1] sink is now driven by a LUT3 computing S ? ~O : DI (INIT = 0b01110010)
+    NetInfo *tap_net = co_sink->getPort(id_I0);
+    ASSERT_NE(tap_net, nullptr);
+    ASSERT_NE(tap_net->driver.cell, nullptr);
+    EXPECT_EQ(tap_net->driver.cell->type, id_LUT3);
+    EXPECT_EQ(tap_net->driver.cell->params.at(id_INIT).as_int64(), 0b01110010);
+}
+
 // ---------------------------------------------------------------------------
 // Replication of a flip-flop whose sinks the placement spread apart (replicate.cc)
 

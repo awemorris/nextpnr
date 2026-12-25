@@ -432,6 +432,84 @@ void XC7Packer::pack_carries()
         return false;
     };
 
+    // When a mid-chain carry-out CO[k] has external fabric readers AND its paired sum O[k] is also
+    // used, both would contend for the subslice's single [A-D]MUX output pin, forcing the chain to
+    // shatter across multiple CARRY4s via fabric CYINIT hops.  Using the exact CARRY4 identity
+    //   O[k] = S[k] ^ CI[k]  =>  CI[k] = O[k] ^ S[k]  =>  CO[k] = S[k] ? ~O[k] : DI[k],
+    // recompute the external CO[k] tap in a single LUT2/LUT3 so the dedicated carry spine stays unbroken.
+    if (carry_co_out) {
+        std::vector<CellInfo *> all_muxcys;
+        for (auto &cell : ctx->cells)
+            if (cell.second->type == id_MUXCY)
+                all_muxcys.push_back(cell.second.get());
+        int co_recomputed = 0;
+        for (CellInfo *muxcy : all_muxcys) {
+            NetInfo *co = muxcy->getPort(id_O);
+            if (co == nullptr || co->users.entries() <= 1)
+                continue;
+            CellInfo *next_muxcy = nullptr, *next_xorcy = nullptr;
+            bool bad_cont = false;
+            std::vector<PortRef> ext_users;
+            for (const auto &usr : co->users) {
+                if (usr.cell->type == id_MUXCY && usr.port == id_CI) {
+                    if (next_muxcy != nullptr)
+                        bad_cont = true;
+                    next_muxcy = usr.cell;
+                } else if (usr.cell->type == id_XORCY && usr.port == id_CI) {
+                    if (next_xorcy != nullptr)
+                        bad_cont = true;
+                    next_xorcy = usr.cell;
+                } else {
+                    ext_users.push_back(usr);
+                }
+            }
+            if (bad_cont || ext_users.empty() || (next_muxcy == nullptr && next_xorcy == nullptr))
+                continue;
+            if (next_muxcy && next_xorcy && next_muxcy->getPort(id_S) != next_xorcy->getPort(id_LI))
+                continue;
+            NetInfo *s = muxcy->getPort(id_S), *di = muxcy->getPort(id_DI), *ci = muxcy->getPort(id_CI);
+            if (s == nullptr || di == nullptr)
+                continue;
+            // Find paired XORCY whose sum O is used
+            NetInfo *sum = nullptr;
+            for (const auto &usr : s->users) {
+                if (usr.cell->type == id_XORCY && usr.port == id_LI && usr.cell->getPort(id_CI) == ci) {
+                    NetInfo *o = usr.cell->getPort(id_O);
+                    if (o != nullptr && !o->users.empty()) {
+                        sum = o;
+                        break;
+                    }
+                }
+            }
+            if (sum == nullptr)
+                continue;
+            // Build replacement net for external CO users
+            NetInfo *co_ext = nullptr;
+            if (s->name == gnd_net) {
+                co_ext = di;
+            } else {
+                co_ext = create_internal_net(muxcy->name, "$co_lut", false);
+                const std::string lut_name = muxcy->name.str(ctx) + "$co_lut";
+                if (s->name == vcc_net) {
+                    create_lut(lut_name, {sum}, co_ext, Property(0b01, 2)); // ~sum
+                } else if (di->name == gnd_net || di == s) {
+                    create_lut(lut_name, {s, sum}, co_ext, Property(0b0010, 4)); // S & ~sum
+                } else if (di->name == vcc_net) {
+                    create_lut(lut_name, {s, sum}, co_ext, Property(0b0111, 4)); // ~S | ~sum
+                } else {
+                    create_lut(lut_name, {s, sum, di}, co_ext, Property(0b01110010, 8)); // S ? ~sum : DI
+                }
+            }
+            for (const auto &usr : ext_users) {
+                usr.cell->disconnectPort(usr.port);
+                usr.cell->connectPort(usr.port, co_ext);
+            }
+            ++co_recomputed;
+        }
+        if (co_recomputed > 0)
+            log_info("   Recomputed %d mid-chain carry taps via LUT to keep carry chains unbroken.\n", co_recomputed);
+    }
+
     std::vector<CellInfo *> root_muxcys;
     // Find MUXCYs
     for (auto &cell : ctx->cells) {
@@ -664,7 +742,9 @@ void XC7Packer::pack_carries()
                 CellInfo *next_muxcy = (i + 1 < int(grp.muxcys.size())) ? grp.muxcys.at(i + 1) : nullptr;
                 CellInfo *next_xorcy = (i + 1 < int(grp.xorcys.size())) ? grp.xorcys.at(i + 1) : nullptr;
                 bool has_external_load = false;
-                if (carry_co_out && muxcy_o != nullptr) {
+                const bool sum_used =
+                        (xorcy != nullptr && xorcy->getPort(id_O) != nullptr && !xorcy->getPort(id_O)->users.empty());
+                if (carry_co_out && !sum_used && muxcy_o != nullptr) {
                     for (auto &usr : muxcy_o->users) {
                         if ((usr.cell == next_muxcy && usr.port == id_CI) ||
                             (usr.cell == next_xorcy && usr.port == id_CI))
