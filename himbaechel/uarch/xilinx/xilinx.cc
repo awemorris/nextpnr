@@ -141,8 +141,8 @@ po::options_description XilinxImpl::getUArchOptions()
                            "on: before packing, remove the flip-flops, LUTs and carry chains whose outputs nothing reads "
                            "(off by default)");
     specific.add_options()("sparse-refine", po::value<std::string>(),
-                           "on: after placing, move DSP and block RAM cells to the free site of their type, within 80 tiles, "
-                           "that shortens their nets most (off by default)");
+                           "on (default when timing-driven)/off: timing-driven post-placement refinement and pairwise "
+                           "swapping of DSP and block RAM cells");
     specific.add_options()("hold-detour-max", po::value<double>(),
                            "hold deficit (ns) up to which a routing detour is used instead of a feedthrough LUT "
                            "(default 0.5)");
@@ -1239,7 +1239,7 @@ void XilinxImpl::postPlace()
             timing_opt(ctx, cfg);
         }
     }
-    refine_sparse_bels();
+    refine_sparse_bels(1500);
     replicate_merged_ffs();
     fixup_placement();
     ctx->assignArchInfo();
