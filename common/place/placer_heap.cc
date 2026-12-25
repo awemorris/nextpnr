@@ -183,6 +183,8 @@ class HeAPPlacer
     {
         tmg.setup_only = true;
         tmg.setup();
+        arc_weight = getenv("NPNR_HEAP_ARC_WEIGHT") ? atof(getenv("NPNR_HEAP_ARC_WEIGHT")) : cfg.arcWeight;
+        arc_crit_min = getenv("NPNR_HEAP_ARC_CRIT") ? atof(getenv("NPNR_HEAP_ARC_CRIT")) : cfg.arcCritMin;
 
         for (auto &cell : ctx->cells)
             if (!cell.second->isPseudo() && cell.second->cluster != ClusterId())
@@ -405,7 +407,7 @@ class HeAPPlacer
                         continue;
                     solution.emplace_back(cell.second.get(), cell.second->bel, cell.second->belStrength);
                 }
-            } else {
+            } else if (solved_hpwl >= legal_hpwl * 0.45 || iter >= 20) {
                 ++stalled;
             }
             for (auto &cl : cell_locs) {
@@ -1195,8 +1197,8 @@ class HeAPPlacer
             func(usr.value, usr.index);
     }
 
-    double arc_weight = getenv("NPNR_HEAP_ARC_WEIGHT") ? atof(getenv("NPNR_HEAP_ARC_WEIGHT")) : 0.0;
-    double arc_crit_min = getenv("NPNR_HEAP_ARC_CRIT") ? atof(getenv("NPNR_HEAP_ARC_CRIT")) : 0.5;
+    double arc_weight = 0.0;
+    double arc_crit_min = 0.5;
     // Build the system of equations for either X or Y
     void build_equations(EquationSystem<double> &es, bool yaxis, int iter = -1)
     {
@@ -1483,7 +1485,7 @@ class HeAPPlacer
             iter = 0;
             iter_at_radius = 0;
             total_iters_for_cell = 0;
-            need_to_explore = 0;
+            need_to_explore = 8;
             placed = false;
             seen_bel_in_box = false;
             bestBel = BelId();
@@ -1560,6 +1562,7 @@ class HeAPPlacer
                             return;
                         }
                         if (is_cluster && p->chain_size[ci->name] <= 2 && ci->region == nullptr &&
+                            !has_input_driver_in_tile(ci, loc.x, loc.y) &&
                             p->is_ctrl_set_group_ff_saturated(loc.x, loc.y, loc.z)) {
                             p->mark_ctrl_set_full(loc.x, loc.y, loc.z, 2);
                         }
@@ -1567,18 +1570,21 @@ class HeAPPlacer
                 }
             }
 
-            // Fast deterministic expanding-ring search for standalone control-set FFs and
-            // single-tile control-set clusters (e.g. LUTFF pairs): directly inspects control_sets
-            // on each Chebyshev ring without random probing of full/foreign-control-set tiles.
-            if (!placed && p->cfg.ff_bel_bucket != BelBucketId() && !p->cfg.disableCtrlSet) {
-                bool is_single_ff = (ci->cluster == ClusterId() &&
-                                     ctx->getBelBucketForCellType(ci->type) == p->cfg.ff_bel_bucket);
+            // Fast deterministic expanding-ring search for standalone cells (both control-set FFs
+            // and non-FF cells such as LUTs/DSPs/BRAMs) and single-tile control-set clusters
+            // (e.g. LUTFF pairs): finds the nearest free legal bel on each Chebyshev ring without
+            // random probing or ripup cascades on high-utilisation (>90%) designs.
+            if (!placed) {
+                const bool has_cs = (p->cfg.ff_bel_bucket != BelBucketId() && !p->cfg.disableCtrlSet);
+                const bool is_standalone = (ci->cluster == ClusterId());
+                const bool is_single_ff =
+                        (has_cs && is_standalone && ctx->getBelBucketForCellType(ci->type) == p->cfg.ff_bel_bucket);
                 int32_t my_cs = -1;
                 if (is_single_ff)
                     my_cs = p->get_cell_ctrl_set(ci->name);
-                else if (ci->cluster != ClusterId() && p->chain_size[ci->name] <= 2)
+                else if (has_cs && !is_standalone && p->chain_size[ci->name] <= 2)
                     my_cs = p->get_cluster_control_set(ci->cluster);
-                if (my_cs != -1) {
+                if (is_standalone || my_cs != -1) {
                     int cx = p->cell_locs.at(ci->udata).x;
                     int cy = p->cell_locs.at(ci->udata).y;
                     int min_x = 0, min_y = 0, max_x = p->max_x, max_y = p->max_y;
@@ -1594,7 +1600,23 @@ class HeAPPlacer
                     int ring_tiles_inspected = 0;
                     bool ring_budget_exhausted = false;
                     const uint8_t fbit = is_single_ff ? 1 : 2;
-                    auto try_ring_tile = [&](int x, int y) {
+                    const bool is_non_ff_standalone = (is_standalone && my_cs == -1);
+                    int cell_in_ports = 0;
+                    if (is_non_ff_standalone) {
+                        for (const auto &pt : ci->ports)
+                            if (pt.second.type == PORT_IN && pt.second.net != nullptr)
+                                cell_in_ports++;
+                    }
+                    std::vector<uint8_t> *tmask = nullptr;
+                    const int stride_y = p->max_y + 1;
+                    if (is_non_ff_standalone) {
+                        BelBucketId bkt = ctx->getBelBucketForCellType(ci->type);
+                        auto &vec = tile_full_mask[bkt];
+                        if (vec.empty())
+                            vec.assign(size_t(p->max_x + 1) * size_t(stride_y), 0);
+                        tmask = &vec;
+                    }
+                    auto try_ring_tile = [&](int x, int y, int r) {
                         if (placed || ring_budget_exhausted || x < min_x || x > max_x || y < min_y || y > max_y)
                             return;
                         if (p->cfg.cell_placement_timeout > 0 &&
@@ -1606,20 +1628,30 @@ class HeAPPlacer
                         ++ring_tiles_inspected;
                         if (x >= int(fb->size()) || y >= int(fb->at(x).size()) || fb->at(x).at(y).empty())
                             return;
-                        const auto &tile = p->control_sets.at(x, y);
-                        bool ok = false;
-                        for (const auto &cs : tile) {
-                            if (cs.count == 0 || (cs.ctrl_set == my_cs && !(cs.full_mask & fbit))) {
-                                ok = true;
-                                break;
+                        if (my_cs != -1) {
+                            const auto &tile = p->control_sets.at(x, y);
+                            bool ok = false;
+                            for (const auto &cs : tile) {
+                                if (cs.count == 0 || (cs.ctrl_set == my_cs && !(cs.full_mask & fbit))) {
+                                    ok = true;
+                                    break;
+                                }
                             }
+                            if (!ok)
+                                return;
                         }
-                        if (!ok)
-                            return;
-                        if (is_single_ff) {
+                        if (is_standalone) {
+                            const bool skip_hidden = is_non_ff_standalone && (r > 2 || cell_in_ports >= 6);
+                            uint8_t *mp = tmask ? &(*tmask)[size_t(x) * size_t(stride_y) + size_t(y)] : nullptr;
+                            if (mp != nullptr) {
+                                if (*mp & 1)
+                                    return;
+                                if (skip_hidden && (*mp & 2))
+                                    return;
+                            }
                             need_to_explore = 8;
                             iter_at_radius = ring_candidates_tested;
-                            try_place_cell(ci, x, y);
+                            try_place_cell(ci, x, y, -1, /*free_only=*/true, skip_hidden, mp);
                             if (bestBel != BelId())
                                 ring_candidates_tested++;
                         } else {
@@ -1638,26 +1670,27 @@ class HeAPPlacer
                     radius = 0;
                     for (int r = 0; r <= max_r && !placed && !ring_budget_exhausted; r++) {
                         if (r == 0) {
-                            try_ring_tile(cx, cy);
+                            try_ring_tile(cx, cy, r);
                         } else {
                             int y0 = std::max(min_y, cy - r), y1 = std::min(max_y, cy + r);
                             int x0 = std::max(min_x, cx - r + 1), x1 = std::min(max_x, cx + r - 1);
                             for (int y = y0; y <= y1 && !placed && !ring_budget_exhausted &&
-                                             (!is_single_ff || ring_candidates_tested < 8);
+                                             (!is_standalone || ring_candidates_tested < 8);
                                  y++) {
-                                try_ring_tile(cx - r, y);
-                                try_ring_tile(cx + r, y);
+                                try_ring_tile(cx - r, y, r);
+                                try_ring_tile(cx + r, y, r);
                             }
                             for (int x = x0; x <= x1 && !placed && !ring_budget_exhausted &&
-                                             (!is_single_ff || ring_candidates_tested < 8);
+                                             (!is_standalone || ring_candidates_tested < 8);
                                  x++) {
-                                try_ring_tile(x, cy - r);
-                                try_ring_tile(x, cy + r);
+                                try_ring_tile(x, cy - r, r);
+                                try_ring_tile(x, cy + r, r);
                             }
                         }
-                        if (is_single_ff && !placed && bestBel != BelId()) {
+                        if (is_standalone && !placed && bestBel != BelId()) {
                             CellInfo *bound = ctx->getBoundBelCell(bestBel);
                             if (bound != nullptr) {
+                                clear_tile_full(bound->bel);
                                 p->unbind_ctrl_set(bound->bel, bound->name);
                                 ctx->unbindBel(bound->bel);
                                 remaining.emplace(p->chain_size[bound->name] *
@@ -1675,7 +1708,7 @@ class HeAPPlacer
                     }
                     if (placed)
                         return;
-                    // Fallback to ripup loop if the entire chip/region had no free compatible group
+                    // Fallback to ripup loop if the entire chip/region had no free compatible bel
                     radius = 0;
                     iter = 0;
                     iter_at_radius = 0;
@@ -1755,6 +1788,7 @@ class HeAPPlacer
                 if (iter_at_radius >= need_to_explore && bestBel != BelId()) {
                     CellInfo *bound = ctx->getBoundBelCell(bestBel);
                     if (bound != nullptr) {
+                        clear_tile_full(bound->bel);
                         p->unbind_ctrl_set(bound->bel, bound->name);
                         ctx->unbindBel(bound->bel);
                         remaining.emplace(p->chain_size[bound->name] * p->cfg.get_cell_legalisation_weight(ctx, bound),
@@ -1798,6 +1832,20 @@ class HeAPPlacer
 
         unsigned dont_solve = std::numeric_limits<unsigned>::max();
         std::priority_queue<std::pair<int, IdString>> remaining;
+        dict<BelBucketId, std::vector<uint8_t>> tile_full_mask;
+
+        void clear_tile_full(BelId bel)
+        {
+            if (bel == BelId())
+                return;
+            auto it = tile_full_mask.find(ctx->getBelBucketForBel(bel));
+            if (it == tile_full_mask.end() || it->second.empty())
+                return;
+            Loc l = ctx->getBelLocation(bel);
+            const size_t idx = size_t(l.x) * size_t(p->max_y + 1) + size_t(l.y);
+            if (idx < it->second.size())
+                it->second[idx] = 0;
+        }
 
         bool has_input_driver_in_tile(CellInfo *ci, int x, int y) const
         {
@@ -1867,16 +1915,19 @@ class HeAPPlacer
             return std::make_pair(nx, ny);
         }
 
-        void try_place_cell(CellInfo *ci, int nx, int ny, int ctrl_set_group = -1)
+        void try_place_cell(CellInfo *ci, int nx, int ny, int ctrl_set_group = -1, bool free_only = false,
+                            bool skip_hidden = false, uint8_t *tile_mask_out = nullptr)
         {
-            const bool is_ff_bucket = (p->cfg.ff_bel_bucket != BelBucketId() && !p->cfg.disableCtrlSet &&
-                                       ctx->getBelBucketForCellType(ci->type) == p->cfg.ff_bel_bucket);
-            const int32_t my_cs = is_ff_bucket ? p->get_cell_ctrl_set(ci->name) : -1;
-            const bool is_ff_cs = is_ff_bucket && my_cs != -1;
+            const bool is_ff_cs = (p->cfg.ff_bel_bucket != BelBucketId() && !p->cfg.disableCtrlSet &&
+                                   ctx->getBelBucketForCellType(ci->type) == p->cfg.ff_bel_bucket);
+            const int32_t my_cs = is_ff_cs ? p->get_cell_ctrl_set(ci->name) : -1;
+            const bool check_ff_cs = is_ff_cs && my_cs != -1;
             uint32_t tried_cs_mask = 0;
             uint32_t legal_cs_mask = 0;
+            bool any_avail = false;
+            bool any_unhidden_avail = false;
 
-            if (is_ff_cs && ctrl_set_group == -1) {
+            if (check_ff_cs && ctrl_set_group == -1) {
                 bool any_group_ok = false;
                 for (const auto &cs : p->control_sets.at(nx, ny)) {
                     if (cs.count == 0 || (cs.ctrl_set == my_cs && (radius > ripup_radius || !(cs.full_mask & 1)))) {
@@ -1888,117 +1939,154 @@ class HeAPPlacer
                     return;
             }
 
-            for (auto sz : fb->at(nx).at(ny)) {
-                // Look through all bels in this tile; checking region constraint if applicable
-                if (!ci->testRegion(sz))
-                    continue;
-                int g = -1;
-                if (is_ff_cs) {
-                    g = p->z_to_ctrl_set.at(ctx->getBelLocation(sz).z);
-                    if (ctrl_set_group != -1 && g != ctrl_set_group)
-                        continue;
-                    const auto &cs = p->control_sets.at(nx, ny).at(g);
-                    if (ctrl_set_group == -1) {
-                        if (!cs.check(my_cs))
-                            continue;
-                        if (radius <= ripup_radius && ci->region == nullptr && cs.count > 0 && (cs.full_mask & 1))
-                            continue;
+            const auto &tile_bels = fb->at(nx).at(ny);
+            if (tile_mask_out != nullptr) {
+                for (auto sz : tile_bels) {
+                    if (ctx->checkBelAvail(sz)) {
+                        any_avail = true;
+                        if (!ctx->getBelHidden(sz)) {
+                            any_unhidden_avail = true;
+                            break;
+                        }
                     }
                 }
-                // Prefer available bels; unless we are dealing with a wide radius (e.g. difficult control sets)
-                // or occasionally trigger a tiebreaker
-                if (ctx->checkBelAvail(sz) ||
-                    (ctrl_set_group == -1 && (radius > ripup_radius || ctx->rng(20000) < 10))) {
-                    CellInfo *bound = ctx->getBoundBelCell(sz);
-                    if (bound != nullptr) {
-                        // Only rip up cells without constraints
-                        if (bound->cluster != ClusterId() || bound->belStrength > STRENGTH_WEAK)
+                if (!any_avail) {
+                    *tile_mask_out |= 1u;
+                    return;
+                }
+                if (!any_unhidden_avail) {
+                    *tile_mask_out |= 2u;
+                    if (skip_hidden)
+                        return;
+                }
+            }
+
+            const int n_passes = (free_only && !is_ff_cs) ? (skip_hidden ? 1 : 2) : 1;
+            for (int hpass = 0; hpass < n_passes; hpass++) {
+                bool found_in_tile = false;
+                for (auto sz : tile_bels) {
+                    if (free_only && !is_ff_cs) {
+                        const bool is_hid = ctx->getBelHidden(sz);
+                        if ((hpass == 0) == is_hid)
                             continue;
-                        ctx->unbindBel(bound->bel);
                     }
-                    if (is_ff_cs && bound == nullptr && g >= 0 && g < 32)
-                        tried_cs_mask |= (1u << g);
-                    // Provisionally bind the bel
-                    ctx->bindBel(sz, ci, STRENGTH_WEAK);
-                    if (!ctx->isBelLocationValid(sz)) {
-                        // New location is not legal; unbind the cell (and rebind the cell we ripped up if
-                        // applicable)
-                        ctx->unbindBel(sz);
-                        if (bound != nullptr) {
-                            ctx->bindBel(sz, bound, STRENGTH_WEAK);
-                        }
-                    } else if (ctrl_set_group == -1 && iter_at_radius < need_to_explore) {
-                        if (is_ff_cs && g >= 0 && g < 32)
-                            legal_cs_mask |= (1u << g);
-                        // It's legal, but we haven't tried enough locations yet
-                        ctx->unbindBel(sz);
-                        if (bound != nullptr) {
-                            ctx->bindBel(sz, bound, STRENGTH_WEAK);
-                        }
-                        double input_len = 0;
-                        const int sx = p->cfg.hpwl_scale_x, sy = p->cfg.hpwl_scale_y;
-                        // Compute a fast criticality- and aspect-weighted wirelength metric at this bel
-                        for (auto &port : ci->ports) {
-                            auto &pi = port.second;
-                            if (pi.net == nullptr)
+                    // Look through all bels in this tile; checking region constraint if applicable
+                    if (!ci->testRegion(sz))
+                        continue;
+                    int g = -1;
+                    if (check_ff_cs) {
+                        g = p->z_to_ctrl_set.at(ctx->getBelLocation(sz).z);
+                        if (ctrl_set_group != -1 && g != ctrl_set_group)
+                            continue;
+                        const auto &cs = p->control_sets.at(nx, ny).at(g);
+                        if (ctrl_set_group == -1) {
+                            if (!cs.check(my_cs))
                                 continue;
-                            if (pi.type == PORT_IN) {
-                                if (pi.net->driver.cell == nullptr)
+                            if (radius <= ripup_radius && ci->region == nullptr && cs.count > 0 && (cs.full_mask & 1))
+                                continue;
+                        }
+                    }
+                    // Prefer available bels; unless we are dealing with a wide radius (e.g. difficult control sets)
+                    // or occasionally trigger a tiebreaker
+                    if (ctx->checkBelAvail(sz) ||
+                        (!free_only && ctrl_set_group == -1 && (radius > ripup_radius || ctx->rng(20000) < 10))) {
+                        CellInfo *bound = ctx->getBoundBelCell(sz);
+                        if (bound != nullptr) {
+                            // Only rip up cells without constraints
+                            if (bound->cluster != ClusterId() || bound->belStrength > STRENGTH_WEAK)
+                                continue;
+                            ctx->unbindBel(bound->bel);
+                        }
+                        if (is_ff_cs && bound == nullptr && g >= 0 && g < 32)
+                            tried_cs_mask |= (1u << g);
+                        // Provisionally bind the bel
+                        ctx->bindBel(sz, ci, STRENGTH_WEAK);
+                        if (!ctx->isBelLocationValid(sz)) {
+                            // New location is not legal; unbind the cell (and rebind the cell we ripped up if
+                            // applicable)
+                            ctx->unbindBel(sz);
+                            if (bound != nullptr) {
+                                ctx->bindBel(sz, bound, STRENGTH_WEAK);
+                            }
+                        } else if (ctrl_set_group == -1 && iter_at_radius < need_to_explore) {
+                            if (is_ff_cs && g >= 0 && g < 32)
+                                legal_cs_mask |= (1u << g);
+                            // It's legal, but we haven't tried enough locations yet
+                            ctx->unbindBel(sz);
+                            if (bound != nullptr) {
+                                ctx->bindBel(sz, bound, STRENGTH_WEAK);
+                            }
+                            double input_len = 0;
+                            const int sx = p->cfg.hpwl_scale_x, sy = p->cfg.hpwl_scale_y;
+                            // Compute a fast criticality- and aspect-weighted wirelength metric at this bel
+                            for (auto &port : ci->ports) {
+                                auto &pi = port.second;
+                                if (pi.net == nullptr)
                                     continue;
-                                CellInfo *drv = pi.net->driver.cell;
-                                auto &drv_loc = p->cell_locs.at(drv->udata);
-                                if (drv_loc.global)
-                                    continue;
-                                double w = 1.0;
-                                if (p->cfg.timing_driven) {
-                                    float crit = p->tmg.get_criticality(CellPortKey(ci->name, port.first));
-                                    w += 4.0 * crit * crit;
-                                }
-                                input_len += w * (sx * std::abs(drv_loc.x - nx) + sy * std::abs(drv_loc.y - ny));
-                            } else if (pi.type == PORT_OUT && pi.net->users.entries() <= 16) {
-                                double inv_fo = 1.0 / double(pi.net->users.entries());
-                                for (auto &usr : pi.net->users) {
-                                    if (usr.cell == nullptr)
+                                if (pi.type == PORT_IN) {
+                                    if (pi.net->driver.cell == nullptr)
                                         continue;
-                                    auto &usr_loc = p->cell_locs.at(usr.cell->udata);
-                                    if (usr_loc.global)
+                                    CellInfo *drv = pi.net->driver.cell;
+                                    auto &drv_loc = p->cell_locs.at(drv->udata);
+                                    if (drv_loc.global)
                                         continue;
-                                    double w = inv_fo;
+                                    double w = 1.0;
                                     if (p->cfg.timing_driven) {
-                                        float crit = p->tmg.get_criticality(CellPortKey(usr));
+                                        float crit = p->tmg.get_criticality(CellPortKey(ci->name, port.first));
                                         w += 4.0 * crit * crit;
                                     }
-                                    input_len += w * (sx * std::abs(usr_loc.x - nx) + sy * std::abs(usr_loc.y - ny));
+                                    input_len += w * (sx * std::abs(drv_loc.x - nx) + sy * std::abs(drv_loc.y - ny));
+                                } else if (pi.type == PORT_OUT && pi.net->users.entries() <= 16) {
+                                    double inv_fo = 1.0 / double(pi.net->users.entries());
+                                    for (auto &usr : pi.net->users) {
+                                        if (usr.cell == nullptr)
+                                            continue;
+                                        auto &usr_loc = p->cell_locs.at(usr.cell->udata);
+                                        if (usr_loc.global)
+                                            continue;
+                                        double w = inv_fo;
+                                        if (p->cfg.timing_driven) {
+                                            float crit = p->tmg.get_criticality(CellPortKey(usr));
+                                            w += 4.0 * crit * crit;
+                                        }
+                                        input_len +=
+                                                w * (sx * std::abs(usr_loc.x - nx) + sy * std::abs(usr_loc.y - ny));
+                                    }
                                 }
                             }
+                            if (input_len < best_inp_len) {
+                                best_inp_len = input_len;
+                                bestBel = sz;
+                            }
+                            found_in_tile = true;
+                            break;
+                        } else {
+                            // It's legal, and we've tried enough. Finish.
+                            if (bound != nullptr) {
+                                clear_tile_full(sz);
+                                p->unbind_ctrl_set(sz, bound->name);
+                                remaining.emplace(p->chain_size[bound->name] *
+                                                          p->cfg.get_cell_legalisation_weight(ctx, bound),
+                                                  bound->name);
+                            }
+                            Loc loc = ctx->getBelLocation(sz);
+                            p->bind_ctrl_set(sz, ci->name);
+                            p->cell_locs[ci->udata].x = loc.x;
+                            p->cell_locs[ci->udata].y = loc.y;
+                            placed = true;
+                            found_in_tile = true;
+                            break;
                         }
-                        if (input_len < best_inp_len) {
-                            best_inp_len = input_len;
-                            bestBel = sz;
-                        }
-                        break;
-                    } else {
-                        // It's legal, and we've tried enough. Finish.
-                        if (bound != nullptr) {
-                            p->unbind_ctrl_set(sz, bound->name);
-                            remaining.emplace(p->chain_size[bound->name] *
-                                                      p->cfg.get_cell_legalisation_weight(ctx, bound),
-                                              bound->name);
-                        }
-                        Loc loc = ctx->getBelLocation(sz);
-                        p->bind_ctrl_set(sz, ci->name);
-                        p->cell_locs[ci->udata].x = loc.x;
-                        p->cell_locs[ci->udata].y = loc.y;
-                        placed = true;
-                        break;
                     }
                 }
+                if (found_in_tile || placed)
+                    break;
             }
 
             // If we tried available bel(s) in a non-empty matching control-set group and none was legal
             // (or no available FF bel remained in that group), cache the saturation hint so subsequent
             // FFs of the same control set skip this group.
-            if (!placed && is_ff_cs && (ctrl_set_group != -1 || radius <= ripup_radius) && ci->region == nullptr &&
+            if (!placed && check_ff_cs && (ctrl_set_group != -1 || radius <= ripup_radius) && ci->region == nullptr &&
                 !has_input_driver_in_tile(ci, nx, ny)) {
                 auto &tile = p->control_sets.at(nx, ny);
                 for (int g = 0; g < int(tile.size()) && g < 32; g++) {
@@ -2025,14 +2113,14 @@ class HeAPPlacer
                     continue;
 
                 bool ctrl_set_match = false;
-                bool any_ripup = false;
-
+                // First validate region/ripup eligibility and count how many FF occupants per
+                // (tile_x, tile_y, group) will be evicted by this cluster placement.
+                dict<uint64_t, int> ripup_ff_in_group;
+                pool<IdString> ripup_seen;
                 for (auto &target : cluster_targets) {
-                    // Check it satisfies the region constraint if applicable
                     if (!target.first->testRegion(target.second))
                         goto fail;
                     CellInfo *bound = ctx->getBoundBelCell(target.second);
-                    // Chains cannot overlap; so if we have to ripup a cell make sure it isn't part of a chain
                     if (bound != nullptr) {
                         if (ctrl_set_group != -1)
                             goto fail;
@@ -2040,10 +2128,30 @@ class HeAPPlacer
                             goto fail;
                         if (bound->cluster != ClusterId() && (!p->cfg.chainRipup || radius < chain_ripup_radius))
                             goto fail;
-                        any_ripup = true;
+                        if (check_cs) {
+                            auto count_ripup = [&](CellInfo *rc) {
+                                if (!ripup_seen.insert(rc->name).second || rc->bel == BelId())
+                                    return;
+                                if (ctx->getBelBucketForBel(rc->bel) != p->cfg.ff_bel_bucket)
+                                    return;
+                                if (p->get_cell_ctrl_set(rc->name) == -1)
+                                    return;
+                                Loc rl = ctx->getBelLocation(rc->bel);
+                                auto zf = p->z_to_ctrl_set.find(rl.z);
+                                if (zf == p->z_to_ctrl_set.end())
+                                    return;
+                                uint64_t key = (uint64_t(rl.x) << 32) | (uint64_t(rl.y) << 8) | uint64_t(zf->second);
+                                ripup_ff_in_group[key]++;
+                            };
+                            if (bound->cluster != ClusterId()) {
+                                for (auto cell : p->cluster2cells[bound->cluster])
+                                    count_ripup(cell);
+                            } else {
+                                count_ripup(bound);
+                            }
+                        }
                     }
                 }
-
                 if (check_cs) {
                     for (auto &target : cluster_targets) {
                         if (ctx->getBelBucketForBel(target.second) != p->cfg.ff_bel_bucket)
@@ -2056,47 +2164,12 @@ class HeAPPlacer
                         if (want_cs == -1)
                             continue;
                         const auto &cs = p->control_sets.at(tloc.x, tloc.y).at(tg);
-                        if (cs.count > 0 && cs.ctrl_set != want_cs) {
-                            if (!any_ripup)
-                                goto fail;
-                            // Count distinct control-set occupants in (tloc.x, tloc.y, tg) that will
-                            // be removed by the planned ripup/move set (including full ripped clusters).
-                            int ripped_in_group = 0;
-                            std::vector<BelId> counted_bels;
-                            auto count_ripped_cell = [&](CellInfo *rc) {
-                                if (rc == nullptr || rc->bel == BelId())
-                                    return;
-                                if (ctx->getBelBucketForBel(rc->bel) != p->cfg.ff_bel_bucket)
-                                    return;
-                                if (p->get_cell_ctrl_set(rc->name) == -1)
-                                    return;
-                                Loc rloc = ctx->getBelLocation(rc->bel);
-                                if (rloc.x != tloc.x || rloc.y != tloc.y)
-                                    return;
-                                auto zf = p->z_to_ctrl_set.find(rloc.z);
-                                if (zf == p->z_to_ctrl_set.end() || zf->second != tg)
-                                    return;
-                                if (std::find(counted_bels.begin(), counted_bels.end(), rc->bel) != counted_bels.end())
-                                    return;
-                                counted_bels.push_back(rc->bel);
-                                ++ripped_in_group;
-                            };
-                            for (auto &rt : cluster_targets) {
-                                CellInfo *rb = ctx->getBoundBelCell(rt.second);
-                                if (rb == nullptr)
-                                    continue;
-                                if (rb->cluster != ClusterId()) {
-                                    for (auto *rc : p->cluster2cells[rb->cluster])
-                                        count_ripped_cell(rc);
-                                } else {
-                                    count_ripped_cell(rb);
-                                }
-                            }
-                            if (cs.count - ripped_in_group > 0)
-                                goto fail;
-                        }
+                        uint64_t key = (uint64_t(tloc.x) << 32) | (uint64_t(tloc.y) << 8) | uint64_t(tg);
+                        int evicted = ripup_ff_in_group.count(key) ? ripup_ff_in_group.at(key) : 0;
+                        if (cs.count > evicted && cs.ctrl_set != want_cs)
+                            goto fail;
                         if (ctrl_set_group == -1 && radius <= ripup_radius && p->chain_size[ci->name] <= 2 &&
-                            ci->region == nullptr && cs.count > 0 && cs.ctrl_set == want_cs && (cs.full_mask & 2))
+                            ci->region == nullptr && cs.count > evicted && cs.ctrl_set == want_cs && (cs.full_mask & 2))
                             goto fail;
                     }
                 }
@@ -2142,8 +2215,10 @@ class HeAPPlacer
                     continue;
                 }
                 for (auto &move : cluster_moves_made) {
-                    if (move.second)
+                    if (move.second) {
+                        clear_tile_full(move.first);
                         p->unbind_ctrl_set(move.first, move.second->name);
+                    }
                 }
                 for (auto &target : cluster_targets) {
                     Loc loc = ctx->getBelLocation(target.second);
@@ -2266,6 +2341,8 @@ class HeAPPlacer
         dict<BelBucketId, size_t> type_index;
         std::vector<std::vector<std::vector<int>>> occupancy;
         std::vector<std::vector<std::vector<int>>> fixed_occupancy;
+        std::vector<std::vector<std::vector<int>>> usable_bels;
+        std::vector<bool> use_unhidden_cap;
         // Congestion-driven spreading: per-tile RUDY (normalised to ~1.0 mean).
         std::vector<std::vector<float>> congestion;
         bool cong_on = false;
@@ -2288,7 +2365,9 @@ class HeAPPlacer
         {
             if (x >= int(fb.at(type)->size()) || y >= int(fb.at(type)->at(x).size()))
                 return 0;
-            int raw = std::max(0, int(fb.at(type)->at(x).at(y).size()) - fixed_occupancy.at(x).at(y).at(type));
+            int base = (!use_unhidden_cap.empty() && use_unhidden_cap.at(type)) ? usable_bels.at(x).at(y).at(type)
+                                                                                : int(fb.at(type)->at(x).at(y).size());
+            int raw = std::max(0, base - fixed_occupancy.at(x).at(y).at(type));
             // In congested tiles, tell the spreader there is LESS room than
             // there really is, so it pushes cells out.  Only above-average
             // congestion bites, and the reduction is bounded (never below half)
@@ -2486,6 +2565,35 @@ class HeAPPlacer
                 }
 
                 cells_at_location.at(p->cell_locs.at(cell->udata).x).at(p->cell_locs.at(cell->udata).y).push_back(cell);
+            }
+
+            // Use unhidden BEL capacity (e.g. primary 6LUTs rather than 6LUT+5LUT pairs on XC7)
+            // whenever the unhidden BELs alone suffice for all movable cells in the bucket, so the
+            // spreader targets realistic tile density instead of over-packing 2x into half the die.
+            usable_bels.assign(p->max_x + 1,
+                               std::vector<std::vector<int>>(p->max_y + 1, std::vector<int>(buckets.size(), 0)));
+            use_unhidden_cap.assign(buckets.size(), false);
+            for (size_t t = 0; t < buckets.size(); t++) {
+                int64_t total_cells = 0, total_unhidden = 0, total_all = 0;
+                for (int x = 0; x <= p->max_x; x++) {
+                    for (int y = 0; y <= p->max_y; y++) {
+                        total_cells += occupancy.at(x).at(y).at(t);
+                        if (x >= int(fb.at(t)->size()) || y >= int(fb.at(t)->at(x).size()))
+                            continue;
+                        const auto &tb = fb.at(t)->at(x).at(y);
+                        if (tb.empty())
+                            continue;
+                        int uh = 0;
+                        for (auto b : tb)
+                            if (!ctx->getBelHidden(b))
+                                uh++;
+                        usable_bels.at(x).at(y).at(t) = uh;
+                        total_all += std::max(0, int(tb.size()) - fixed_occupancy.at(x).at(y).at(t));
+                        total_unhidden += std::max(0, uh - fixed_occupancy.at(x).at(y).at(t));
+                    }
+                }
+                if (total_unhidden > 0 && total_unhidden < total_all && total_unhidden >= total_cells)
+                    use_unhidden_cap.at(t) = true;
             }
         }
 
